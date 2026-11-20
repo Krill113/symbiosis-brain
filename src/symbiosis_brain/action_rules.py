@@ -52,7 +52,7 @@ from typing import Any, Optional
 
 import symbiosis_brain.tool_routing as tr
 from symbiosis_brain.atomic_write import atomic_write_text
-from symbiosis_brain.pre_action_config import _debug_log, routing_local_path
+from symbiosis_brain.pre_action_config import _debug_log
 
 TSV_BASENAME = "action-rules.tsv"
 META_BASENAME = "action-rules.meta.json"
@@ -182,17 +182,17 @@ def _validate_side(
         for cmd in matches:
             result = _grep_matches_file(grep_path, tmp_name, cmd)
             if result is None:
-                return False, f"grep invocation error validating test_match {cmd!r}"
+                return False, "grep invocation error validating test_match"
             if result is False:
-                return False, f"test_match did not match: {cmd!r}"
+                return False, "test_match did not match"
         for cmd in nomatches:
             result = _grep_matches_file(grep_path, tmp_name, cmd)
             if result is None:
-                return False, f"grep invocation error validating test_nomatch {cmd!r}"
+                return False, "grep invocation error validating test_nomatch"
             if result is True:
-                return False, f"test_nomatch unexpectedly matched: {cmd!r}"
-    except OSError as e:
-        return False, f"failed to write pattern temp file: {e}"
+                return False, "test_nomatch unexpectedly matched"
+    except OSError:
+        return False, "failed to write pattern temp file"
     finally:
         try:
             os.unlink(tmp_name)
@@ -257,13 +257,6 @@ def _escape_hint(hint: str) -> str:
     return json.dumps(flat, ensure_ascii=False)[1:-1]
 
 
-def _load_merged_raw(vault: Path) -> list[dict]:
-    default = tr._read_json(tr._DEFAULT_JSON)
-    local_path = routing_local_path(vault)
-    local = tr._read_json(local_path) if local_path.exists() else None
-    return tr._merge_raw(default, local)
-
-
 def _compile_one_rule(
     raw: dict[str, Any], grep_path: Optional[str]
 ) -> tuple[list[tuple[str, str, str]], Optional[str], list[dict[str, str]]]:
@@ -298,6 +291,8 @@ def _compile_one_rule(
         trigs = cmd_triggers.get(toolkey)
         if not trigs:
             continue
+        if not isinstance(trigs, list):
+            return [], f"{toolkey}: triggers must be a list", []
         # Structural checks stay PER PATTERN and still drop the whole rule: a
         # tab/newline/CR corrupts the TSV no matter what its siblings match,
         # and a trigger without 're' is a malformed catalog entry. They run
@@ -312,7 +307,11 @@ def _compile_one_rule(
             patterns.append(pattern)
         if not patterns:
             continue
-        match_vecs = list(test_match.get(toolkey) or [])
+        match_vecs = test_match.get(toolkey) or []
+        nomatch_vecs = test_nomatch.get(toolkey) or []
+        if any(not isinstance(v, list) or not all(isinstance(cmd, str) for cmd in v)
+               for v in (match_vecs, nomatch_vecs)):
+            return [], f"{toolkey}: test vectors must be a list of strings", []
         if not match_vecs:
             # Docstring promise: a rule with no test vectors is unvalidated
             # and MUST be skipped — an empty test_match would otherwise let
@@ -325,7 +324,7 @@ def _compile_one_rule(
             grep_path,
             patterns,
             match_vecs,
-            list(test_nomatch.get(toolkey) or []),
+            nomatch_vecs,
         )
         if not ok:
             return [], f"{toolkey}: {reason}", []
@@ -356,10 +355,11 @@ def compile_action_rules(vault: Path) -> Path:
     # (priority, id, toolkey, regex, hint_escaped)
     compiled_rows: list[tuple[int, str, str, str, str]] = []
 
+    prompt_route_warnings: list[dict] = []
     try:
-        merged = _load_merged_raw(vault)
-    except Exception as e:  # fail-open: a corrupt catalog yields zero rules
-        _debug_log(f"action_rules: failed to load catalog: {e}")
+        merged = tr._load_merged_raw(vault, tr._DEFAULT_JSON, problems=prompt_route_warnings)
+    except Exception:  # fail-open if catalog loading itself fails
+        _debug_log("action_rules: failed to load catalog")
         merged = []
 
     grep_path = _find_grep()
@@ -369,16 +369,12 @@ def compile_action_rules(vault: Path) -> Path:
     # так пишет action-rules.meta.json, и оно запускается на brain_sync
     # (server.py:855-859) и на `setup claude-code`. Отдельного файла и записи на
     # горячем пути правка не заводит.
-    prompt_route_warnings: list[dict[str, str]] = []
     try:
-        tr.load_routes(vault=vault, problems=prompt_route_warnings)
-    except Exception as e:  # fail-open: диагностика не роняет компиляцию
-        _debug_log(f"action_rules: prompt-route probe failed: {e}")
-        prompt_route_warnings = []
+        tr._compile_routes(merged, problems=prompt_route_warnings)
+    except Exception:  # fail-open: диагностика не роняет компиляцию
+        _debug_log("action_rules: prompt-route probe failed")
 
-    for raw in merged:
-        if not isinstance(raw, dict):
-            continue
+    for raw, source, entry in merged:
         cmd_triggers = raw.get("command_triggers")
         if not isinstance(cmd_triggers, dict) or not cmd_triggers:
             continue  # not an action-style route — irrelevant here
@@ -392,11 +388,12 @@ def compile_action_rules(vault: Path) -> Path:
 
         try:
             rows, skip_reason, unmatched = _compile_one_rule(raw, grep_path)
-        except Exception as e:  # fail-open: never let one bad rule abort the run
-            rows, skip_reason, unmatched = [], f"unexpected error: {e}", []
+        except Exception:  # fail-open: never expose exception payloads
+            rows, skip_reason, unmatched = [], "unexpected_action_compile_error", []
 
         if skip_reason is not None:
-            skipped.append({"id": str(rid), "reason": skip_reason})
+            locator = {"id": rid} if _ID_RE.fullmatch(rid) and len(rid) <= 80 else {"source": source, "entry": entry}
+            skipped.append({**locator, "reason": skip_reason})
             continue
         unmatched_patterns.extend(unmatched)
         for toolkey, pattern, rule_id in rows:

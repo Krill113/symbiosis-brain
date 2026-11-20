@@ -1,6 +1,7 @@
 """brain_write hard-block when gist is missing (validation gate)."""
 import pytest
 import asyncio
+from hashlib import sha256
 from pathlib import Path
 
 
@@ -167,7 +168,9 @@ async def test_brain_write_does_not_warn_about_itself(tmp_vault: Path, db_path: 
     """Перезапись той же ноты: единственный кандидат — она сама (§5.2)."""
     server = _wire_server(tmp_vault, db_path)
     await server.call_tool("brain_write", dict(_A))
-    text = (await server.call_tool("brain_write", dict(_A)))[0].text
+    text = (await server.call_tool("brain_write", dict(
+        _A, mode="replace", expected_revision=sha256((tmp_vault / _A["path"]).read_bytes()).hexdigest(),
+    )))[0].text
     assert "Saved" in text
     assert "[dedup]" not in text
 

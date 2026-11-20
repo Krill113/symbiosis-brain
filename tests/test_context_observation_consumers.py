@@ -1,10 +1,12 @@
 """Freshness is shared by the context bridge and its consumers."""
+import json
 import os
 from pathlib import Path
 import subprocess
 
 import pytest
 from tests._bash_resolver import _find_bash
+from tests.test_server_append_patch import initialized_server  # noqa: F401
 
 HOOKS = Path(__file__).resolve().parents[1] / 'hooks'
 BASH = _find_bash()
@@ -63,3 +65,44 @@ def test_stop_does_not_trigger_on_unavailable_observation(tmp_path, state):
                             cwd=tmp_path, capture_output=True, text=True, encoding='utf-8', timeout=10)
     assert result.returncode == 0
     assert not result.stdout and not result.stderr
+
+
+
+@pytest.mark.parametrize('case', ['reject', 'partial', 'section', 'eof'])
+async def test_guarded_save_response_recognition(initialized_server, tmp_path, monkeypatch, case):
+    from mcp import types
+    from symbiosis_brain.adapters.codex.adapter import _is_successful_save
+
+    server = initialized_server
+    monkeypatch.setattr(server._search, 'index_note', lambda *_: None)
+    path = 'wiki/save.md'
+    args = dict(path=path, title='Sample', body='## Updates\nOriginal', gist='Sample example')
+    assert (await server.call_tool('brain_write', args))[0].text.startswith('Saved:')
+    tool = 'brain_append'
+    if case == 'reject':
+        tool = 'brain_write'
+    else:
+        args = dict(path=path, content='New', **({'target': 'eof'} if case == 'eof' else {'section': 'Updates'}))
+    if case == 'partial':
+        def fail(*_):
+            raise OSError('synthetic vector failure')
+        monkeypatch.setattr(server._search, 'index_note', fail)
+    req = types.CallToolRequest(method='tools/call', params=types.CallToolRequestParams(name=tool, arguments=args))
+    reply = (await server.app.request_handlers[types.CallToolRequest](req)).model_dump(mode='json', by_alias=True)
+    positive = case in ('section', 'eof')
+    prefix = {'reject': 'Error: WRITE_CREATE_CONFLICT', 'partial': 'Error: WRITE_COMMITTED_REPAIR_NEEDED',
+              'section': "Appended to 'Updates'", 'eof': 'Appended to EOF'}[case]
+    assert reply['content'][0]['text'].startswith(prefix)
+    payload = dict(session_id='fixture', tool_name='mcp__symbiosis-brain__' + tool, tool_response=reply)
+    assert _is_successful_save(payload) == positive
+    hook_tmp = tmp_path / 'hook'
+    hook_tmp.mkdir()
+    (hook_tmp / 'brain-context-state-fixture').write_bytes(b'45\t1000\n')
+    (hook_tmp / "brain-context-pct-fixture").write_bytes(b"45" + bytes([10]))
+    marker = hook_tmp / 'brain-last-save-pct-fixture'
+    marker.write_bytes(b'12\n')
+    result = subprocess.run([BASH, (HOOKS / 'brain-save-marker.sh').as_posix()],
+                            input=json.dumps(payload), env=_env(hook_tmp), cwd=hook_tmp,
+                            capture_output=True, text=True, encoding='utf-8', timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert marker.read_text(encoding='utf-8').strip() == ('45' if positive else '12')

@@ -1,3 +1,4 @@
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -61,8 +62,7 @@ class TestBrainAppend:
             "content": "- x",
         })
         assert "Error" in msg
-        assert "Nonexistent" in msg
-        assert "Next Up" in msg  # lists available
+        assert "outline" in msg
 
     async def test_appends_to_h1_section(self, initialized_server, tmp_vault_with_taxonomy: Path):
         await _call("brain_write", {
@@ -181,6 +181,8 @@ class TestWriteCounter:
         assert "broken_added=1" in first
         # Overwrite removes the dangling forward-ref: delta = 0 - 1 = -1 -> clamp 0.
         second = await _call("brain_write", {
+            "mode": "replace",
+            "expected_revision": sha256((tmp_vault_with_taxonomy / "wiki/ref.md").read_bytes()).hexdigest(),
             "path": "wiki/ref.md", "title": "R",
             "body": "# H\nSee [[wiki/target]] and [[wiki/target]]", "gist": "g",
         })
@@ -324,3 +326,128 @@ class TestPatchGistGrandfathering:
         assert "broken" in msg.lower()
         # Файл не переписан.
         assert "placeholder line" in legacy.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("body,selector,chosen", [
+    ("## # Example\nLiteral\n## Example\nBare", "# Example", b"Literal"),
+    ("## Example\nBare", " \t## Example \t", b"Bare"),
+    ("## # Example\nL1\n### # Example\nL2\n## Example\nBare", "# Example", None),
+    ("## Example\nA\n### Example\nB", "# Example", None),
+    ("## Example\nA", "example", None),
+])
+async def test_literal_first_selector(initialized_server, tmp_vault_with_taxonomy, body, selector, chosen):
+    path = "wiki/select.md"
+    assert (await _call("brain_write", dict(path=path, title="Select", body=body, gist="Choice"))).startswith("Saved:")
+    note = tmp_vault_with_taxonomy / path
+    before = note.read_bytes()
+    reply = await _call("brain_append", dict(path=path, section=selector, content="NEW"))
+    if chosen is None:
+        assert reply.startswith("Error:"), reply
+        assert note.read_bytes() == before
+    else:
+        assert reply.startswith("Appended"), reply
+        assert chosen + b"\n\nNEW\n" in note.read_bytes()
+        if b"Literal" in before:
+            assert note.read_bytes().endswith(b"## Example\nBare\n")
+
+
+@pytest.mark.parametrize("mode", ["offset", "section", "eof", "create", "stale", "fenced-offset", "wrong-offset",
+                                  "open-eof", "open-final", "open-create", "fragment", "typo", "multiline",
+                                  "blank", "bad-target", "conflicting", "eof-false", "revision-only", "missing-note"])
+async def test_append_target_matrix(initialized_server, tmp_vault_with_taxonomy, mode):
+    path = "wiki/target.md"
+    source = (b"---\r\ntitle: Target # keep comment\r\ngist: Example\r\n"
+              b"written_by: old # keep provenance comment\r\n---\r\n\r\n"
+              + "Кириллица\r\n## Parent\r\nP\r\n### Child\nC\n## Same\r\none\r\n"
+                "```\n## Ghost\n```\n### Same\ntwo".encode())
+    if mode.startswith("open-"):
+        source += b"\n~~~\n## Hidden"
+    note = tmp_vault_with_taxonomy / path
+    if mode != "missing-note":
+        note.write_bytes(source)
+        initialized_server._sync.sync_one(path)
+    args = dict(path=path, content="NEW")
+    digest = sha256(source).hexdigest()
+    if mode in ("offset", "stale", "fenced-offset", "wrong-offset"):
+        offset = source.index({"fenced-offset": b"## Ghost", "wrong-offset": b"two"}.get(mode, b"### Same"))
+        args.update(heading_offset=offset, expected_revision="0" * 64 if mode == "stale" else digest)
+    elif mode in ("eof", "open-eof", "eof-false"):
+        args.update(target="eof")
+        if mode == "eof-false":
+            args.update(create_if_missing=False)
+    elif mode in ("create", "open-create"):
+        args.update(section=" ## Fresh ", create_if_missing=True)
+    else:
+        args.update(section={"open-final": "Same", "multiline": "Parent\n## Child", "blank": " \t",
+                             "typo": "X" * 5000}.get(mode, "Parent"))
+        if mode == "open-final":
+            del args["section"]
+            args.update(heading_offset=source.index(b"### Same"), expected_revision=digest)
+        if mode == "fragment":
+            args.update(content="```\nNEW")
+        if mode == "bad-target":
+            args.update(target="other")
+        if mode == "conflicting":
+            args.update(heading_offset=source.index(b"## Parent"), expected_revision=digest)
+        if mode == "revision-only":
+            args.update(expected_revision=digest)
+    log = tmp_vault_with_taxonomy / "log.md"
+    before_log = log.read_bytes() if log.exists() else None
+    before_row = initialized_server._storage.get_note(path)
+    reply = await _call("brain_append", args)
+    if mode not in {"offset", "section", "eof", "create"}:
+        assert reply.startswith("Error:"), reply
+        assert len(reply) < 500
+        assert (note.read_bytes() if note.exists() else None) == (source if mode != "missing-note" else None)
+        assert (log.read_bytes() if log.exists() else None) == before_log
+        assert initialized_server._storage.get_note(path) == before_row
+        return
+    assert reply.startswith("Appended to EOF in " if mode == "eof" else "Appended to "), reply
+    updated = note.read_bytes()
+    import re
+    normalized = re.sub(rb"(?m)^written_by: .*? # keep provenance comment", b"written_by: old # keep provenance comment", updated)
+    pos = source.index(b"### Child") if mode == "section" else len(source)
+    assert normalized.startswith(source[:pos]) and normalized.endswith(source[pos:])
+    fragment = normalized[pos:len(normalized) - len(source[pos:])]
+    assert b"NEW" in fragment and b"\xe2\x80\x94" in fragment
+    assert (b"## Fresh" in fragment) == (mode == "create")
+
+
+@pytest.mark.parametrize("mode", ["fragment-four", "source-four", "fragment-three", "source-three", "child", "comment"])
+async def test_append_review_boundaries(initialized_server, tmp_vault_with_taxonomy, mode):
+    path = "wiki/review.md"
+    head = b"---\ntitle: Note\ngist: Example\nwritten_by: >- # keep provenance comment\n  old\n---\n"
+    if mode != "comment":
+        head = head.replace(b">- # keep provenance comment\n  old", b"old")
+    body = b"## Parent\nP\n  ### Child\nC\n## Next\nN\n" if mode == "child" else b"## Parent\nP\n## Next\nN\n"
+    args = dict(path=path, section="Parent", content="NEW")
+    if mode.startswith(("source-", "fragment-")):
+        fence = "```\nNEW\n" + " " * (3 if mode.endswith("three") else 4) + "```"
+        if mode.startswith("source-"):
+            body += fence.encode() + b"\n"
+            args = dict(path=path, target="eof", content="AFTER")
+        else:
+            args["content"] = fence
+    note = tmp_vault_with_taxonomy / path
+    raw = head + body
+    note.write_bytes(raw)
+    initialized_server._sync.sync_one(path)
+    before = initialized_server._storage.get_note(path)
+    log = tmp_vault_with_taxonomy / "log.md"
+    reply = await _call("brain_append", args)
+    if mode.endswith("four") or (mode == "comment" and reply.startswith("Error:")):
+        assert reply.startswith("Error:"), reply
+        assert note.read_bytes() == raw and not log.exists()
+        assert initialized_server._storage.get_note(path) == before
+        return
+    assert reply.startswith("Appended"), reply
+    updated = note.read_bytes()
+    if mode == "comment":
+        assert b" # keep provenance comment\n" in updated
+        assert server_mod.frontmatter.loads(updated.decode()).metadata["written_by"] != "old"
+    if mode == "child":
+        from symbiosis_brain.sections import scan_headings
+        sibling = b"  ### Child\nC\n## Next\nN\n"
+        assert updated.endswith(sibling) and updated.index(b"NEW") < updated.index(sibling)
+        parent, child, _ = scan_headings(raw, body_offset=len(head))
+        assert parent.end_offset == child.heading_offset == raw.index(sibling)

@@ -112,3 +112,17 @@ def test_lock_timeout_raises(tmp_path):
 
     holder_done.set()
     t.join()
+
+
+def test_guarded_lock_never_reaps_live_holder(tmp_path):
+    path = "wiki/sample.md"
+    with note_write_lock(tmp_path, path):
+        lock = _lock_path_for(tmp_path, path)
+        original = lock.read_bytes()
+        age = time.time() - 60
+        os.utime(lock, (age, age))
+        with pytest.raises(TimeoutError):
+            with note_write_lock(tmp_path, path, timeout_s=0.1, poll_s=0.01, reap_stale=False):
+                pytest.fail("reaped a live holder")
+        assert lock.read_bytes() == original
+    assert not lock.exists()

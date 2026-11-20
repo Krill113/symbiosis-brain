@@ -278,3 +278,9 @@ other routes:
 - After editing `tool-routing.local.json`, run
   `symbiosis-brain compile-action-rules --vault <vault>` (or let
   `brain_sync`/setup do it) to (re)generate the compiled matcher files.
+- Catalogs accept UTF-8 with or without a leading BOM. Check `prompt_route_warnings`
+  in `action-rules.meta.json` for `source` (`default` or `local`) and `reason`
+  (`unreadable`, `bad_encoding`, `invalid_json`, `invalid_shape`). The other
+  valid catalog still loads; an absent optional local catalog is normal. Entry-level
+  warnings include the one-based `entry` number and a reason such as `invalid_id`,
+  `invalid_priority` or `bad_regex`, without echoing the route text.

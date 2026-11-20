@@ -148,14 +148,16 @@ brain_write(path=..., title=..., body=..., gist="...", ...)
 
 ### Step 6: Save
 
-Call `brain_write` with all metadata for new or rewritten notes. For handoff updates, use `brain_append` as described in Step 0; preserve all previous blocks and server-added signatures. Writing tools accept optional `model` and `role` (lead/colleague/subagent); adapter-supplied model wins, self-report is only a fallback, otherwise the server records `unknown`.
+Use `brain_write` to create a new note. On conflict inspect the existing note; prefer `brain_patch` or `brain_append` for updates. For an authorized full rewrite, verify that the active endpoint advertises `mode=replace` and `expected_revision`; verify again after reconnect. If unverified, do not send replacement parameters even if another endpoint supported them. Read `view=raw` through all pages at one revision, then send the complete new body and that revision as `expected_revision`. On `WRITE_COMMITTED_REPAIR_NEEDED` or a lost response, stop in Step 7 terminal triage; inspect disk, log and indexes (see `docs/guarded-note-operations.md`). For handoff updates, use `brain_append` as described in Step 0; preserve all previous blocks and server-added signatures. Writing tools accept optional `model` and `role` (lead/colleague/subagent); adapter-supplied model wins, self-report is only a fallback, otherwise the server records `unknown`.
 
 ### Step 7: Confirm + closure
 
+**Terminal triage:** On `WRITE_COMMITTED_REPAIR_NEEDED` or any unknown outcome (lost response, timeout, or interruption), do not claim success or perform follow-up mutations. Pause and inspect disk, log and indexes; report the known or unknown outcome and stop. Apply the following closure only after a confirmed successful response.
+
 Output 1 line: what was saved and where. Example: "Saved: decision about X → decisions/x-approach.md".
 
-**If this save replaces or supersedes an existing note:**
-- Set `valid_to` on the old note via `brain_patch` (closes the bi-temporal lifecycle).
+**Only after confirmed supersession of a distinct predecessor:**
+- Set `valid_to` on that predecessor via `brain_patch`, never on the newly saved note. Never retire an in-place replacement; compare canonical note identity (not raw path spelling) and skip if the two identities cannot be distinguished.
 - If you need to RENAME or DELETE an existing note (not just supersede via valid_to), use `brain_rename` or `brain_delete` MCP tools — never raw Edit on the file. Direct file edits leave inbound `[[old]]` references stale, which is the dominant source of vault broken-links. `brain_rename` rewrites inbound refs atomically; `brain_delete` (mode=safe) refuses if inbound refs exist, so you don't accidentally orphan callers.
 
 ### MCP fallback

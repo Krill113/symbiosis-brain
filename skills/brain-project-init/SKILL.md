@@ -104,6 +104,8 @@ If user says "пропусти" / "потом" / "skip" / explicitly defers — 
 
 ### Step 3: Create vault project card
 
+This is a create. On a conflict, inspect the existing note and only proceed if it is the intended one. Do not retry as replace.
+
 Use `brain_write`:
 
 ```python

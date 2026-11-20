@@ -452,3 +452,47 @@ def test_roster_none_when_only_banner(tmp_path, monkeypatch):
         "Checking MCP server health…\n\n", encoding="utf-8")
 
     assert tr._roster_set(sid) is None
+
+
+
+def test_catalog_load_matrix(tmp_path):
+    default = tmp_path / 'default.json'
+    local = tmp_path / 'tool-routing.local.json'
+    base = dict(id='base', triggers=[{'re': '^anchor$'}], hint='Base')
+    russian = dict(id='russian', triggers=[{'re': '^проверь маршрут$'}], hint='Synthetic route')
+    gated = dict(russian, id='gated', when='scope:other')
+    default.write_text(json.dumps([base]), encoding='utf-8')
+    from symbiosis_brain import tool_routing as tr
+    for encoding in ('utf-8', 'utf-8-sig'):
+        local.write_text(json.dumps({'routes': [russian, gated]}, ensure_ascii=False), encoding=encoding)
+        problems = []
+        routes = tr.load_routes(tmp_path, default, problems=problems)
+        assert [r.id for r in tr.match_routes('проверь маршрут', routes, scope='demo')] == ['russian']
+        assert not tr.match_routes('другой запрос', routes, scope='demo')
+        assert problems == []
+    for raw, reason in [(b'\xff', 'bad_encoding'), (b'{private_canary', 'invalid_json'),
+                        (b'{"routes":"private_canary"}', 'invalid_shape'),
+                        (b'\xef\xbb\xbf' * 2 + b'[]', 'invalid_json')]:
+        local.write_bytes(raw)
+        problems = []
+        assert [r.id for r in tr.load_routes(tmp_path, default, problems=problems)] == ['base']
+        assert problems == [{'source': 'local', 'reason': reason}]
+        assert local.read_bytes() == raw
+    local.unlink()
+    for healthy in (None, b'[]', b'{"routes":[]}'):
+        if healthy is not None:
+            local.write_bytes(healthy)
+        problems = []
+        assert [r.id for r in tr.load_routes(tmp_path, default, problems=problems)] == ['base']
+        assert not problems
+    local.unlink()
+    local.mkdir()
+    problems = []
+    assert [r.id for r in tr.load_routes(tmp_path, default, problems=problems)] == ['base']
+    assert problems == [{'source': 'local', 'reason': 'unreadable'}]
+    local.rmdir()
+    local.write_text(json.dumps([russian]), encoding='utf-8')
+    default.write_text('null', encoding='utf-8')
+    problems = []
+    assert [r.id for r in tr.load_routes(tmp_path, default, problems=problems)] == ['russian']
+    assert problems == [{'source': 'default', 'reason': 'invalid_shape'}]

@@ -10,6 +10,7 @@ all the module globals (otherwise the next test reuses stale state).
 `pytest-asyncio` is in `asyncio_mode = "auto"` (see pyproject.toml), so async
 test functions and async fixtures work without explicit `@pytest.mark.asyncio`.
 """
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,19 @@ async def initialized_server_with_anchor(initialized_server, tmp_vault_with_taxo
 async def _call(name: str, args: dict) -> str:
     result = await server_mod.call_tool(name, args)
     return result[0].text
+
+
+async def test_implicit_overwrite_preserves_original_bytes(
+    initialized_server, tmp_vault_with_taxonomy, monkeypatch,
+):
+    monkeypatch.setattr(initialized_server._search, "index_note", lambda *_: None)
+    args = dict(path="wiki/sample.md", title="Sample", body="Original", gist="Sample note")
+    assert (await _call("brain_write", args)).startswith("Saved:")
+    note = tmp_vault_with_taxonomy / args["path"]
+    original = note.read_bytes()
+    result = await _call("brain_write", {**args, "body": "Unintended replacement"})
+    assert note.read_bytes() == original, result
+    assert result.startswith("Error: WRITE_CREATE_CONFLICT")
 
 
 async def test_brain_write_missing_gist_does_not_write_file(
@@ -158,6 +172,10 @@ async def _seed(path: str, **extra) -> None:
     assert text.startswith("Saved:"), text
 
 
+def _replacement(vault, path):
+    return dict(mode="replace", expected_revision=sha256((vault / path).read_bytes()).hexdigest())
+
+
 def _meta(vault: Path, path: str) -> dict:
     import frontmatter as _fm
     return dict(_fm.loads((vault / path).read_text(encoding="utf-8")).metadata)
@@ -178,6 +196,7 @@ async def test_rewrite_keeps_unknown_frontmatter_keys(
         encoding="utf-8",
     )
     await _call("brain_write", {
+        **_replacement(tmp_vault_with_taxonomy, "wiki/merge-a.md"),
         "path": "wiki/merge-a.md", "title": "Seed 2", "body": "New body",
         "note_type": "wiki", "scope": "global", "gist": "rewritten",
     })
@@ -195,6 +214,7 @@ async def test_rewrite_without_scope_keeps_the_file_scope(
 ):
     await _seed("wiki/merge-scope.md", scope="beta", note_type="decision")
     await _call("brain_write", {
+        **_replacement(tmp_vault_with_taxonomy, "wiki/merge-scope.md"),
         "path": "wiki/merge-scope.md", "title": "Seed", "body": "New body",
         "gist": "no scope, no note_type in this call",
     })
@@ -210,6 +230,7 @@ async def test_note_type_comes_from_the_call_not_from_a_type_key(
     (server.py:363). Без отображения ARG_TO_FM тип никогда не взялся бы из вызова."""
     await _seed("wiki/merge-type.md", note_type="wiki")
     await _call("brain_write", {
+        **_replacement(tmp_vault_with_taxonomy, "wiki/merge-type.md"),
         "path": "wiki/merge-type.md", "title": "Seed", "body": "New body",
         "note_type": "reference", "gist": "type changes on this call",
     })
@@ -222,6 +243,7 @@ async def test_empty_scope_is_treated_as_absent(
     """scope/note_type очистке не подлежат: render_note печатает их всегда."""
     await _seed("wiki/merge-empty-scope.md", scope="beta")
     await _call("brain_write", {
+        **_replacement(tmp_vault_with_taxonomy, "wiki/merge-empty-scope.md"),
         "path": "wiki/merge-empty-scope.md", "title": "Seed", "body": "B",
         "scope": "", "gist": "empty scope means absent",
     })
@@ -233,12 +255,14 @@ async def test_omitted_tags_survive_and_empty_tags_clear(
 ):
     await _seed("wiki/merge-tags.md", tags=["alpha", "beta"])
     await _call("brain_write", {
+        **_replacement(tmp_vault_with_taxonomy, "wiki/merge-tags.md"),
         "path": "wiki/merge-tags.md", "title": "Seed", "body": "B",
         "gist": "tags not passed at all",
     })
     assert _meta(tmp_vault_with_taxonomy, "wiki/merge-tags.md")["tags"] == ["alpha", "beta"]
 
     await _call("brain_write", {
+        **_replacement(tmp_vault_with_taxonomy, "wiki/merge-tags.md"),
         "path": "wiki/merge-tags.md", "title": "Seed", "body": "B",
         "tags": [], "gist": "tags explicitly cleared",
     })
@@ -252,6 +276,7 @@ async def test_empty_valid_from_erases_the_key_instead_of_writing_a_blank(
     двух даёт либо `valid_from: ""` в файле, либо воскресшее старое значение."""
     await _seed("wiki/merge-valid.md", valid_from="2026-01-01", valid_to="2026-02-01")
     await _call("brain_write", {
+        **_replacement(tmp_vault_with_taxonomy, "wiki/merge-valid.md"),
         "path": "wiki/merge-valid.md", "title": "Seed", "body": "B",
         "valid_from": "", "gist": "valid_from cleared, valid_to untouched",
     })
@@ -290,7 +315,8 @@ async def test_four_tools_use_explicit_signature_once(
     monkeypatch.setattr(provenance, "written_by_value", counting)
     args = {"model": "test-model-7", "role": "subagent"}
     if tool == "brain_write":
-        args.update(path=path, title="Changed", body="New", gist="changed")
+        args.update(path=path, title="Changed", body="New", gist="changed",
+                    **_replacement(tmp_vault_with_taxonomy, path))
     elif tool == "brain_append":
         args.update(path=path, section="Handoff 2026-01-03", content="Added")
     elif tool == "brain_patch":
@@ -320,7 +346,8 @@ async def test_invalid_string_role_does_not_block_real_mcp_handler(
     ))
     args = {"model": "test-model", "role": "unsupported\nrole"}
     if tool == "brain_write":
-        args.update(path=path, title="Changed", body="New", gist="changed")
+        args.update(path=path, title="Changed", body="New", gist="changed",
+                    **_replacement(tmp_vault_with_taxonomy, path))
     elif tool == "brain_append":
         args.update(path=path, section="Handoff 2026-01-03", content="Added")
     elif tool == "brain_patch":
@@ -412,6 +439,7 @@ async def test_rewrite_replaces_the_previous_stamp(
         encoding="utf-8",
     )
     await _call("brain_write", {
+        **_replacement(tmp_vault_with_taxonomy, "wiki/stamp-old.md"),
         "path": "wiki/stamp-old.md", "title": "Seed", "body": "B", "gist": "rewritten",
     })
     text = note.read_text(encoding="utf-8")
@@ -454,10 +482,11 @@ async def test_merge_cycle_runs_inside_one_note_lock(
 
     @contextmanager
     def recording_lock(vault_path, rel_path, *a, **kw):
-        events.append("lock")
+        label = "log-" if rel_path == "log.md" else ""
+        events.append(label + "lock")
         with real_lock(vault_path, rel_path, *a, **kw):
             yield
-        events.append("unlock")
+        events.append(label + "unlock")
 
     def recording_merge(existing, incoming):
         events.append("merge")
@@ -482,9 +511,10 @@ async def test_merge_cycle_runs_inside_one_note_lock(
     monkeypatch.setattr(server_mod, "_write_note_body", forbidden_write)
 
     await _call("brain_write", {
+        **_replacement(tmp_vault_with_taxonomy, "wiki/lock-cycle.md"),
         "path": "wiki/lock-cycle.md", "title": "Seed", "body": "B2", "gist": "locked",
     })
-    assert events == ["lock", "merge", "render", "write", "unlock"]
+    assert events == ["lock", "merge", "render", "write", "log-lock", "log-unlock", "unlock"]
 
 
 async def test_escaping_path_is_rejected_before_the_file_is_read(
@@ -601,110 +631,25 @@ async def test_brain_rename_does_not_stamp_the_sources_it_rewrites(
     assert meta["written_by"] == "oldclient/0.0.1 old-model-1 2026-01-01"
 
 
-async def test_rewrite_over_unparsable_frontmatter_degrades_instead_of_crashing(
-    initialized_server, tmp_vault_with_taxonomy: Path, stub_provenance,
+@pytest.mark.parametrize("broken", [
+    b"gist: fix: colon", b"tags: [a, b", b"content: y", b"handler: y", None,
+])
+async def test_replace_rejects_unparsable_frontmatter(
+    initialized_server, tmp_vault_with_taxonomy, broken,
 ):
-    """A1 (F4+F5+F6): a stray colon in `gist:` makes python-frontmatter raise
-    `yaml.YAMLError` on load. Before this test, that exception was uncaught, so
-    the only write path into the vault (brain_write) could never repair the note
-    it came from — the tool just crashed. The fix degrades to before-Stage-2
-    behaviour: nothing preserved, a clean rewrite, a warning in the response."""
-    await _seed("wiki/bad-colon.md")
-    note = tmp_vault_with_taxonomy / "wiki" / "bad-colon.md"
-    note.write_text(
-        note.read_text(encoding="utf-8").replace(
-            "gist: seeded note", "gist: fix: colon"
-        ),
-        encoding="utf-8",
-    )
-    text = await _call("brain_write", {
-        "path": "wiki/bad-colon.md", "title": "Fixed", "body": "New body",
-        "note_type": "wiki", "scope": "global", "gist": "rewritten clean",
+    path = "wiki/malformed.md"
+    await _seed(path)
+    note = tmp_vault_with_taxonomy / path
+    original = (note.read_bytes().replace(b"gist: seeded note", broken) if broken is not None
+                else bytes.fromhex("2d2d2d0a676973743a206f6c640a"))
+    note.write_bytes(original)
+    before = initialized_server._storage.get_note(path)
+    log = (tmp_vault_with_taxonomy / "log.md").read_bytes()
+    result = await _call("brain_write", {
+        **_replacement(tmp_vault_with_taxonomy, path), "path": path,
+        "title": "Replacement", "body": "New body", "gist": "new gist",
     })
-    assert text.startswith("Saved:"), text
-    assert "unparsable" in text
-    meta = _meta(tmp_vault_with_taxonomy, "wiki/bad-colon.md")
-    assert meta["title"] == "Fixed"
-    assert meta["gist"] == "rewritten clean"
-
-
-async def test_rewrite_over_unclosed_flow_sequence_degrades_instead_of_crashing(
-    initialized_server, tmp_vault_with_taxonomy: Path, stub_provenance,
-):
-    """Same defect, second yaml.YAMLError shape: an unclosed `tags: [a, b`."""
-    await _seed("wiki/bad-brackets.md")
-    note = tmp_vault_with_taxonomy / "wiki" / "bad-brackets.md"
-    note.write_text(
-        note.read_text(encoding="utf-8").replace(
-            "gist: seeded note", "gist: seeded note\ntags: [a, b"
-        ),
-        encoding="utf-8",
-    )
-    text = await _call("brain_write", {
-        "path": "wiki/bad-brackets.md", "title": "Fixed", "body": "New body",
-        "note_type": "wiki", "scope": "global", "gist": "rewritten clean",
-    })
-    assert text.startswith("Saved:"), text
-    assert "unparsable" in text
-
-# NOTE (U1, found during final review): a note whose frontmatter already has a
-# literal `content:` or `handler:` key makes `frontmatter.loads` itself raise
-# `TypeError` — `Post.__init__()` ends in `Post(content, handler, **metadata)`,
-# so either metadata key collides with a positional parameter. That is a
-# distinct exception shape from the YAML-level errors A1 handles above
-# (yaml.YAMLError / ValueError), and it reached brain_write specifically
-# because this branch made brain_write read the note's existing frontmatter
-# before rewriting it (CP-4) — a regression of this branch, not a pre-existing
-# one, unlike the same call shared by sync.py's parse_note, brain_append and
-# brain_patch (still open there, out of scope here: none of those three read
-# the existing frontmatter as part of *this* branch's work). Fixed the same way
-# as A1: caught and degraded to "not preserved" rather than raised.
-async def test_rewrite_over_content_key_collision_degrades_instead_of_crashing(
-    initialized_server, tmp_vault_with_taxonomy: Path, stub_provenance,
-):
-    """U1: a hand-added `content:` key in frontmatter collides with
-    `Post.__init__()`'s positional `content` parameter and raises `TypeError`,
-    not a `yaml.YAMLError` — a different exception shape than A1's guard caught."""
-    await _seed("wiki/bad-content-key.md")
-    note = tmp_vault_with_taxonomy / "wiki" / "bad-content-key.md"
-    note.write_text(
-        note.read_text(encoding="utf-8").replace(
-            "gist: seeded note", "gist: seeded note\ncontent: y"
-        ),
-        encoding="utf-8",
-    )
-    text = await _call("brain_write", {
-        "path": "wiki/bad-content-key.md", "title": "Fixed", "body": "New body",
-        "note_type": "wiki", "scope": "global", "gist": "rewritten clean",
-    })
-    assert text.startswith("Saved:"), text
-    assert "unparsable" in text
-    meta = _meta(tmp_vault_with_taxonomy, "wiki/bad-content-key.md")
-    assert meta["title"] == "Fixed"
-    assert meta["gist"] == "rewritten clean"
-    assert "content" not in meta
-
-
-async def test_rewrite_over_handler_key_collision_degrades_instead_of_crashing(
-    initialized_server, tmp_vault_with_taxonomy: Path, stub_provenance,
-):
-    """U1, second collision: `handler:` is `Post.__init__()`'s other positional
-    parameter."""
-    await _seed("wiki/bad-handler-key.md")
-    note = tmp_vault_with_taxonomy / "wiki" / "bad-handler-key.md"
-    note.write_text(
-        note.read_text(encoding="utf-8").replace(
-            "gist: seeded note", "gist: seeded note\nhandler: y"
-        ),
-        encoding="utf-8",
-    )
-    text = await _call("brain_write", {
-        "path": "wiki/bad-handler-key.md", "title": "Fixed", "body": "New body",
-        "note_type": "wiki", "scope": "global", "gist": "rewritten clean",
-    })
-    assert text.startswith("Saved:"), text
-    assert "unparsable" in text
-    meta = _meta(tmp_vault_with_taxonomy, "wiki/bad-handler-key.md")
-    assert meta["title"] == "Fixed"
-    assert meta["gist"] == "rewritten clean"
-    assert "handler" not in meta
+    assert result.startswith("Error:") and "unparsable" in result
+    assert note.read_bytes() == original
+    assert initialized_server._storage.get_note(path) == before
+    assert (tmp_vault_with_taxonomy / "log.md").read_bytes() == log

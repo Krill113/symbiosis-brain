@@ -4,11 +4,14 @@ import json
 import logging
 import logging.handlers
 import os
+import re
 import sqlite3
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from mcp import types
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
@@ -29,7 +32,9 @@ from symbiosis_brain.temporal import TemporalManager
 from symbiosis_brain.markdown_parser import parse_note, render_note, merge_frontmatter
 from symbiosis_brain.lint import VaultLinter
 from symbiosis_brain.atomic_write import atomic_write_text
-from symbiosis_brain.write_lock import note_write_lock
+from symbiosis_brain.write_lock import NoteLockReleaseError, note_write_lock
+from symbiosis_brain.note_io import managed_note_path, note_revision
+from symbiosis_brain.note_read import READ_TOO_LARGE, ReadError, fits_result, fits_text, read_page
 from symbiosis_brain.gist_limits import GIST_SOFT_LIMIT
 from symbiosis_brain.validation import validate_note, ValidationError, new_links_introduced
 from symbiosis_brain.parent_watchdog import start_parent_watchdog
@@ -320,22 +325,58 @@ def _init(vault_path: Path):
                 len(sync_result.removed), len(sync_result.moved))
 
 
+def _stamp_append(raw: bytes, span: tuple[int, int, int] | None, stamp: str,
+                  previous_metadata: dict) -> str:
+    """Change only the provenance scalar; keep the original YAML representation."""
+    quoted = json.dumps(stamp, ensure_ascii=False)
+    if span is None:
+        eol = "\r\n" if raw.partition(b"\n")[0].endswith(b"\r") else "\n"
+        header = eol.join(("---", f"written_by: {quoted}", "---", ""))
+        return header + raw.decode("utf-8")
+    start, end, _ = span
+    original = raw[start:end].decode("utf-8")
+    eol = "\r\n" if raw[:start].endswith(b"\r\n") else "\n"
+    root = yaml.compose(original, Loader=yaml.SafeLoader)
+    entries = root.value if isinstance(root, yaml.MappingNode) else []
+    stamps = [(key, value) for key, value in entries if key.value == "written_by"]
+    if len(stamps) > 1:
+        raise ValueError("multiple written_by fields")
+    if stamps:
+        key, value = stamps[0]
+        a, b = value.start_mark.index, value.end_mark.index
+        if (a < key.end_mark.index or not isinstance(value, yaml.ScalarNode)
+                or value.style in ("|", ">")):
+            raise ValueError("cannot update written_by without changing YAML structure")
+        suffix = re.search(r"\r?\n$", original[a:b])
+        original = original[:a] + (" " if original[a-1:a] == ":" else "") + quoted + (
+            suffix.group() if suffix else ""
+        ) + original[b:]
+    elif isinstance(root, yaml.MappingNode) and root.flow_style:
+        pos = root.end_mark.index - 1
+        separator = ", " if entries and not original[:pos].rstrip().endswith(",") else ""
+        original = original[:pos] + separator + f"written_by: {quoted}" + original[pos:]
+    else:
+        original += f"written_by: {quoted}" + eol
+    text = (raw[:start] + original.encode("utf-8") + raw[end:]).decode("utf-8")
+    if frontmatter.loads(text).metadata != {**previous_metadata, "written_by": stamp}:
+        raise ValueError("cannot update written_by without changing other metadata")
+    return text
+
+
 def _append_log(vault_path: Path, action: str, path: str, title: str):
-    """Append operation to vault log. Non-blocking."""
-    try:
-        log_file = vault_path / "log.md"
-        if not log_file.exists():
-            log_file.write_text(
-                "# Vault Operation Log\n\n"
-                "| Date | Action | Path | Title |\n"
-                "|------|--------|------|-------|\n",
-                encoding="utf-8",
-            )
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-        with open(log_file, "a", encoding="utf-8") as f:
+    """Append an operation, serializing first-header creation across notes."""
+    log_file = vault_path / "log.md"
+    with note_write_lock(vault_path, "log.md", reap_stale=False):
+        with open(log_file, "a+", encoding="utf-8") as f:
+            f.seek(0, os.SEEK_END)
+            if f.tell() == 0:
+                f.write(
+                    "# Vault Operation Log\n\n"
+                    "| Date | Action | Path | Title |\n"
+                    "|------|--------|------|-------|\n"
+                )
+            timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
             f.write(f"| {timestamp} | {action} | {path} | {title} |\n")
-    except Exception:
-        logger.warning("Failed to append to vault log", exc_info=True)
 
 
 # Categories hidden by default: stylistic, i.e. "could be nicer", never "is broken".
@@ -447,19 +488,91 @@ def _render_lint_report(report: dict, verbose: bool) -> str:
     return "\n".join(lines)
 
 
-def _write_note_body_unlocked(rel_path: str, new_text: str, op: str, title: str) -> None:
-    """FS write + DB sync + vec index WITHOUT acquiring the per-note lock.
+class WriteCommittedError(Exception):
+    def __init__(self, revision: str, stages: tuple[str, ...]):
+        self.revision = revision
+        self.stages = stages
+        super().__init__(revision, stages)
 
-    Call only when the caller already holds `note_write_lock` for `rel_path`
-    (e.g. from inside a `with note_write_lock(...)` block). Using this from
-    an unlocked context creates a race — prefer `_write_note_body` instead.
-    """
+
+def _write_note_body_unlocked(rel_path: str, new_text: str, op: str, title: str) -> None:
+    """Publish then sync/index. The caller holds the note lock throughout."""
     file_path = (_vault_path / rel_path).resolve()
     atomic_write_text(file_path, new_text)
-    _append_log(_vault_path, op, rel_path, title)
-    _sync.sync_one(rel_path)
-    parsed = parse_note(new_text)
-    _search.index_note(rel_path, f"{parsed['title']}\n{parsed['body']}")
+    stages = []
+    try:
+        _append_log(_vault_path, op, rel_path, title)
+    except Exception:
+        logger.warning("Failed to append to vault log", exc_info=True)
+        stages.append("log")
+    try:
+        _sync.sync_one(rel_path)
+    except Exception:
+        logger.warning("Note committed but note index update failed", exc_info=True)
+        stages.append("note/index")
+    else:
+        try:
+            parsed = parse_note(new_text)
+            _search.index_note(rel_path, f"{parsed['title']}\n{parsed['body']}")
+        except Exception:
+            logger.warning("Note committed but vector update failed", exc_info=True)
+            stages.append("vector")
+    if stages:
+        raise WriteCommittedError(note_revision(new_text.encode("utf-8")), tuple(stages))
+
+
+class _GuardedWriteExit(Exception):
+    pass
+
+
+class _NotePublication:
+    def __init__(self, path: str):
+        self.path = path
+        self.revision: str | None = None
+        self.stages: tuple[str, ...] = ()
+
+    def committed_message(self) -> str:
+        path = self.path[:256] + ("…" if len(self.path) > 256 else "")
+        return (f"Error: WRITE_COMMITTED_REPAIR_NEEDED: {path}; revision={self.revision}; "
+                f"stages={','.join(self.stages)}. Do not retry; inspect disk and indexes.")
+
+    def publish(self, text: str, op: str, title: str) -> TextContent | None:
+        try:
+            candidate = parse_note(text)
+            # Match the JSON payloads that sync_one hands to Storage.upsert_note.
+            json.dumps(candidate["tags"] or [])
+            json.dumps(candidate["extra"] or {})
+            if any(not isinstance(candidate[key], str) for key in ("title", "type", "scope")):
+                raise TypeError("title, type and scope must be text")
+            if any(candidate[key] is not None and not isinstance(candidate[key], str)
+                   for key in ("valid_from", "valid_to")):
+                raise TypeError("validity dates must be text or null")
+        except (TypeError, ValueError, yaml.YAMLError, RecursionError):
+            return TextContent(type="text", text="Error: non-indexable metadata")
+        try:
+            _write_note_body_unlocked(self.path, text, op, title)
+        except WriteCommittedError as exc:
+            self.revision, self.stages = exc.revision, exc.stages
+            return TextContent(type="text", text=self.committed_message())
+        except OSError:
+            logger.warning("Atomic note publication failed", exc_info=True)
+            return TextContent(type="text", text="Error: WRITE_NOT_COMMITTED: note publication failed")
+        self.revision = note_revision(text.encode("utf-8"))
+        return None
+
+
+@contextmanager
+def _guarded_note_lock(path: str):
+    publication = _NotePublication(path)
+    try:
+        with note_write_lock(_vault_path, path, reap_stale=False):
+            yield publication
+    except NoteLockReleaseError as exc:
+        logger.warning("Could not release guarded note lock", exc_info=True)
+        if publication.revision is not None:
+            publication.stages += ("lock-release",)
+            raise _GuardedWriteExit(publication.committed_message()) from exc
+        raise _GuardedWriteExit("Error: WRITE_NOT_COMMITTED: note lock release failed") from exc
 
 
 def _write_note_body(rel_path: str, new_text: str, op: str, title: str) -> None:
@@ -486,6 +599,14 @@ def _write_counter(canonical: str, broken_before: int) -> str:
     broken_added = max(0, broken_after - broken_before)
     orphans_now = _storage.count_orphans()
     return f"\n\n[counter] wrote=1 broken_added={broken_added} orphans_now={orphans_now}"
+
+
+def _optional_write_counter(canonical: str, broken_before: int) -> str:
+    try:
+        return _write_counter(canonical, broken_before)
+    except Exception:
+        logger.warning("Write succeeded but the impact counter failed", exc_info=True)
+        return ""
 
 
 _DEDUP_GIST_MAX = 80
@@ -547,15 +668,22 @@ async def list_tools() -> list[Tool]:
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "Relative path in vault"},
+                "view": {"type": "string", "enum": ["outline", "section", "raw"]},
+                "section": {"type": "string", "description": "Literal-first heading name for section view."},
+                "heading_offset": {"type": "integer", "minimum": 0},
+                "expected_revision": {"type": "string", "description": "Required with heading_offset."},
+                "position": {"type": "object", "description": "Unchanged next_position from the previous page."},
             },
             "required": ["path"],
         }),
-        Tool(name="brain_write", description="Write or update a knowledge note. Creates markdown file in vault.", inputSchema={
+        Tool(name="brain_write", description="Create a knowledge note, or explicitly replace a matching revision.", inputSchema={
             "type": "object",
             "properties": {
                 "model": {"type": "string", "description": "Your exact model ID as stated in your system prompt. Adapters may overwrite it; omitted = unknown."},
                 "role": {"type": "string"},
                 "path": {"type": "string", "description": "Relative path (e.g. 'wiki/dapper-patterns.md')"},
+                "mode": {"type": "string", "enum": ["create", "replace"], "default": "create"},
+                "expected_revision": {"type": "string", "description": "SHA-256 of exact note bytes; required only for replace."},
                 "title": {"type": "string"},
                 "body": {"type": "string", "description": "Markdown body. Use [[wiki links]] for connections."},
                 "note_type": {"type": "string", "enum": ["project", "wiki", "research", "decision", "user", "pattern", "mistake", "feedback", "reference"], "default": "wiki"},
@@ -567,17 +695,20 @@ async def list_tools() -> list[Tool]:
             },
             "required": ["path", "title", "body"],
         }),
-        Tool(name="brain_append", description="Append content to an existing section of a note without rewriting the whole file. Matches a heading of any level (h1-h6). Use for incremental updates.", inputSchema={
+        Tool(name="brain_append", description="Append to a named or revision-checked heading, or explicitly append at EOF.", inputSchema={
             "type": "object",
             "properties": {
                 "model": {"type": "string", "description": "Your exact model ID as stated in your system prompt. Adapters may overwrite it; omitted = unknown."},
                 "role": {"type": "string"},
                 "path": {"type": "string", "description": "Relative path in vault"},
-                "section": {"type": "string", "description": "Exact heading text without the leading '#'/'##' marker. Matches any heading level (h1-h6). Case-sensitive."},
+                "target": {"type": "string", "enum": ["section", "eof"], "default": "section"},
+                "section": {"type": "string", "description": "Case-sensitive heading name; try literal before ATX shorthand."},
+                "heading_offset": {"type": "integer", "minimum": 0, "description": "Heading byte offset from the note outline."},
+                "expected_revision": {"type": "string", "description": "Required with heading_offset; SHA-256 of exact note bytes."},
                 "content": {"type": "string", "description": "Markdown fragment to append at end of the section."},
                 "create_if_missing": {"type": "boolean", "default": False, "description": "If true and section does not exist, create it at the end of the file."},
             },
-            "required": ["path", "section", "content"],
+            "required": ["path", "content"],
         }),
         Tool(name="brain_patch", description="Pinpoint edit of a note: replace a unique anchor in the BODY, and/or set frontmatter fields (gist, tags, valid_to, …). Body and fields are independent — pass either or both.", inputSchema={
             "type": "object",
@@ -773,6 +904,13 @@ EMPTY_VALUES = (None, "", [], {})
 
 @app.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
+    try:
+        return await _call_tool(name, arguments)
+    except _GuardedWriteExit as exc:
+        return [TextContent(type="text", text=str(exc))]
+
+
+async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
     if _ready is not None and not _ready.is_set():
         await _ready.wait()
     if _storage is None:
@@ -824,6 +962,17 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
     elif name == "brain_read":
         _read_t0 = time.perf_counter()
+        if "view" in arguments:
+            try:
+                page, path = read_page(_vault_path, arguments)
+            except ReadError as exc:
+                return [TextContent(type="text", text=f"Error: {exc}")]
+            if (ctx := _log_ctx("mcp_read")) is not None:
+                retrieval_log.record_read(ctx, note_path=path,
+                                          latency_ms=int((time.perf_counter() - _read_t0) * 1000))
+            return [TextContent(type="text", text=page)]
+        if {"section", "heading_offset", "expected_revision", "position"} & arguments.keys():
+            return [TextContent(type="text", text="Error: read selectors require an explicit view")]
         note = _storage.get_note(arguments["path"])
         _read_ms = int((time.perf_counter() - _read_t0) * 1000)
         _ctx = _log_ctx("mcp_read")
@@ -843,14 +992,15 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     vec_enabled=False,
                 )
         if not note:
-            return [TextContent(type="text", text=f"Note not found: {arguments['path']}")]
+            missing = f"Note not found: {arguments['path']}"
+            return [TextContent(type="text", text=missing if fits_text(missing) else "Error: invalid read path")]
         warning = _temporal.staleness_warning(note)
         text = f"# {note['title']}\n"
         text += f"type: {note['note_type']} | scope: {note['scope']} | tags: {', '.join(note['tags'])}\n"
         if warning:
             text += f"> {warning}\n"
         text += f"\n{note['content']}"
-        return [TextContent(type="text", text=text)]
+        return [TextContent(type="text", text=text if fits_text(text) else READ_TOO_LARGE)]
 
     elif name == "brain_write":
         # Presence of a key is decided on the RAW `arguments`, BEFORE any
@@ -880,85 +1030,42 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             app, model=arguments.get("model"), role=arguments.get("role"),
         )
 
-        # ---------- VALIDATION GATE ----------
+        mode = arguments.get("mode", "create")
+        revision = arguments.get("expected_revision")
+        if mode not in ("create", "replace"):
+            return [TextContent(type="text", text="Error: invalid write mode")]
+        if mode == "create" and "expected_revision" in arguments:
+            return [TextContent(type="text", text="Error: create does not accept expected_revision")]
+        if mode == "replace" and (not isinstance(revision, str) or
+                                  not re.fullmatch(r"[0-9a-f]{64}", revision)):
+            return [TextContent(type="text", text="Error: replace requires a SHA-256 expected_revision")]
         try:
-            warnings = validate_note(
-                path=arguments["path"],
-                title=arguments["title"],
-                body=arguments["body"],
-                frontmatter={
-                    "gist": arguments.get("gist"),
-                    "valid_from": arguments.get("valid_from"),
-                    "valid_to": arguments.get("valid_to"),
-                    "type": arguments.get("note_type", "wiki"),
-                    "scope": arguments.get("scope", "global"),
-                    "tags": arguments.get("tags") or [],
-                },
-                storage=_storage,
-                vault_path=_vault_path,
-                require_gist=True,
-                tool_name="brain_write",
-            )
-        except ValidationError as e:
+            rel_path, file_path = managed_note_path(_vault_path, arguments["path"])
+        except (OSError, ValueError) as e:
             return [TextContent(type="text", text=f"Error: {e}")]
-        # -------------------------------------
-
-        file_path = (_vault_path / arguments["path"]).resolve()
-        if not file_path.is_relative_to(_vault_path.resolve()):
-            return [TextContent(type="text", text="Error: path must be within vault")]
-        is_new = not file_path.exists()
-        file_path.parent.mkdir(parents=True, exist_ok=True)
-        canonical = arguments["path"].removesuffix(".md")
-        broken_before = _storage.count_broken_outgoing(canonical)
-
-        # [dedup] считается СТРОГО до записи: после неё сама нота станет своим
-        # же top-1 (§5.1). Гист берётся из АРГУМЕНТА вызова: при перезаписи, где
-        # gist не передан и подтягивается слиянием frontmatter (CP-4), запрос
-        # сужается до заголовка — это принятая цена, а не дефект.
-        dedup_hint = _dedup_line(
-            title=arguments["title"],
-            gist=arguments.get("gist") or "",
-            self_path=arguments["path"],
-        )
-
-        # brain_write is read-modify-write now (read the note's own frontmatter ->
-        # merge -> render -> write), so the whole cycle needs the per-note lock —
-        # the same reason brain_append's and brain_patch's own `with
-        # note_write_lock(...)` blocks have one. Inside the lock the write goes through
-        # _write_note_body_unlocked, never _write_note_body, which would take the
-        # lock a second time. The file is read strictly AFTER is_relative_to:
-        # reading an unvalidated path would make brain_write an arbitrary-file-read
-        # primitive (§3.5).
-        with note_write_lock(_vault_path, arguments["path"]):
-            preserved: dict = {}
-            unparsable_frontmatter = False
-            if file_path.exists():
-                # A hand-edited or pre-Stage-2 note can have frontmatter that does
-                # not parse at all (a stray colon in a `gist:` line, an unclosed
-                # `tags: [`, …) or that parses to YAML but collides with
-                # python-frontmatter's own constructor (a literal `content:` or
-                # `handler:` key: `Post.__init__()` ends in
-                # `Post(content, handler, **metadata)`, so those metadata keys
-                # raise `TypeError`, not a YAML error). Before this guard that
-                # raised straight out of the tool, and MCP was the ONLY write
-                # path into the vault for an agent — so a note in this state
-                # could never be fixed through it (F4+F5+F6, and F4+F5+F6 again
-                # for the `content:`/`handler:` shape). The try wraps only the
-                # read+parse call, never `merge_frontmatter` below: that keeps a
-                # genuine programming TypeError out of `merge_frontmatter` from
-                # being misreported as unparsable frontmatter.
-                try:
-                    existing = dict(
-                        frontmatter.loads(file_path.read_text(encoding="utf-8")).metadata
-                    )
-                except (yaml.YAMLError, ValueError, OSError, UnicodeDecodeError, TypeError):
-                    unparsable_frontmatter = True
-                    logger.warning(
-                        "brain_write: existing frontmatter unparsable, not preserved: %s",
-                        arguments["path"],
-                    )
-                else:
-                    preserved = merge_frontmatter(existing, incoming)
+        with _guarded_note_lock(rel_path) as publication:
+            try:
+                rel_path, file_path = managed_note_path(_vault_path, rel_path)
+                is_new = not file_path.exists()
+                if not is_new and mode == "create":
+                    return [TextContent(type="text", text=(
+                        "Error: WRITE_CREATE_CONFLICT: note exists; use append, patch, or explicit replace"))]
+                if is_new and mode == "replace":
+                    return [TextContent(type="text", text="Error: note not found for replace")]
+                preserved = {}
+                if not is_new:
+                    raw = file_path.read_bytes()
+                    if note_revision(raw) != revision:
+                        return [TextContent(type="text", text="Error: WRITE_REVISION_CONFLICT: note changed")]
+                    old = raw.decode("utf-8")
+                    lines = old.lstrip().splitlines()
+                    if lines and lines[0].rstrip() == "---" and not any(
+                        line.rstrip() == "---" for line in lines[1:]
+                    ):
+                        raise ValueError("unclosed frontmatter")
+                    preserved = merge_frontmatter(frontmatter.loads(old).metadata, incoming)
+            except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
+                return [TextContent(type="text", text=f"Error: unreadable note or unparsable frontmatter ({type(e).__name__})")]
             md_content = render_note(
                 title=arguments["title"],
                 body=arguments["body"],
@@ -970,44 +1077,86 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 extra_frontmatter=extra_fm,   # never empty: it carries written_by
                 preserved=preserved or None,
             )
-            _write_note_body_unlocked(arguments["path"], md_content, "write",
-                                      arguments["title"])
+            try:
+                warnings = validate_note(
+                    path=rel_path, title=arguments["title"], body=arguments["body"],
+                    frontmatter=frontmatter.loads(md_content).metadata,
+                    storage=_storage, vault_path=_vault_path, require_gist=True,
+                    tool_name="brain_write",
+                )
+            except ValidationError as e:
+                return [TextContent(type="text", text=f"Error: {e}")]
+            canonical = rel_path.removesuffix(".md")
+            broken_before = _storage.count_broken_outgoing(canonical)
+            dedup_hint = _dedup_line(title=arguments["title"],
+                                    gist=arguments.get("gist") or "", self_path=rel_path)
+            publication.path = rel_path
+            if error := publication.publish(md_content, "write", arguments["title"]):
+                return [error]
 
         msg = f"Saved: {arguments['path']}"
         if warnings:
             msg += "\n\nwarnings: " + "; ".join(w.message for w in warnings)
-        if unparsable_frontmatter:
-            msg += ("\n\nwarning: existing frontmatter was unparsable — its fields"
-                    " were not preserved")
-        if is_new:
-            note_count = _storage.count_notes()
-            if note_count > 0 and note_count % 25 == 0:
-                msg += (f"\n\n(Vault has {note_count} notes."
-                        " Consider reviewing for duplicates.)")
+        try:
+            if is_new:
+                note_count = _storage.count_notes()
+                if note_count > 0 and note_count % 25 == 0:
+                    msg += (f"\n\n(Vault has {note_count} notes."
+                            " Consider reviewing for duplicates.)")
+        except Exception:
+            logger.warning("Write succeeded but the note-count hint failed", exc_info=True)
         msg += dedup_hint
-        msg += _write_counter(canonical, broken_before)
+        msg += _optional_write_counter(canonical, broken_before)
         return [TextContent(type="text", text=msg)]
 
     elif name == "brain_append":
         from symbiosis_brain.sections import (
-            append_to_section,
+            frontmatter_span, insert_section_block,
             SectionNotFoundError,
             SectionAmbiguousError,
         )
 
-        rel_path = arguments["path"]
-        file_path = (_vault_path / rel_path).resolve()
-        if not file_path.is_relative_to(_vault_path.resolve()):
-            return [TextContent(type="text", text="Error: path must be within vault")]
-        if not file_path.exists():
-            return [TextContent(type="text", text=f"Error: note not found: {rel_path}")]
+        target = arguments.get("target", "section")
+        name = "section" in arguments
+        offset = "heading_offset" in arguments
+        revision = "expected_revision" in arguments
+        create = "create_if_missing" in arguments
+        if (target not in ("section", "eof")
+                or (target == "eof" and (name or offset or revision or create))
+                or (target == "section" and (name == offset or offset != revision or (offset and create)))):
+            return [TextContent(type="text", text="Error: invalid append target arguments")]
+        heading_offset = arguments.get("heading_offset")
+        expected_revision = arguments.get("expected_revision")
+        if offset and (type(heading_offset) is not int or heading_offset < 0
+                       or not isinstance(expected_revision, str)
+                       or not re.fullmatch(r"[0-9a-f]{64}", expected_revision)):
+            return [TextContent(type="text", text="Error: heading offset requires a valid expected_revision")]
+
+        try:
+            rel_path, file_path = managed_note_path(_vault_path, arguments["path"])
+        except (OSError, ValueError) as e:
+            return [TextContent(type="text", text=f"Error: {e}")]
 
         # Read-modify-write must be atomic: hold the per-note lock for the
         # entire cycle so a concurrent append cannot read stale content and
         # clobber the first writer's changes.
-        with note_write_lock(_vault_path, rel_path):
-            raw = file_path.read_text(encoding="utf-8")
-            post = frontmatter.loads(raw)
+        with _guarded_note_lock(rel_path) as publication:
+            try:
+                rel_path, file_path = managed_note_path(_vault_path, rel_path)
+                raw = file_path.read_bytes()
+            except FileNotFoundError:
+                return [TextContent(type="text", text=f"Error: note not found: {rel_path}")]
+            except (OSError, ValueError) as e:
+                return [TextContent(type="text", text=f"Error: {e}")]
+            if offset and note_revision(raw) != expected_revision:
+                return [TextContent(type="text", text="Error: WRITE_REVISION_CONFLICT: note changed")]
+            try:
+                span = frontmatter_span(raw)
+                body_offset = span[2] if span else 0
+                post = frontmatter.loads(raw.decode("utf-8"))
+            except (ValueError, TypeError, yaml.YAMLError):
+                return [TextContent(type="text", text="Error: unparsable note")]
+
             moment = datetime.now()
             stamp = provenance.written_by_value(
                 app, moment.date(), model=arguments.get("model"), role=arguments.get("role"),
@@ -1015,13 +1164,15 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             signature, separator, role = stamp.partition(" · ")
             footer = f"{signature} {moment:%H:%M}{separator}{role}"
             try:
-                new_body = append_to_section(
-                    post.content,
-                    arguments["section"],
-                    "\n" + arguments["content"] + "\n\n*— " + footer + "*",
+                updated, selected = insert_section_block(
+                    raw, body_offset=body_offset, section=arguments.get("section"),
+                    heading_offset=heading_offset, eof=target == "eof",
                     create_if_missing=arguments.get("create_if_missing", False),
+                    content=arguments["content"] + "\n\n*— " + footer + "*",
                 )
-            except (SectionNotFoundError, SectionAmbiguousError) as e:
+                new_body = updated[body_offset:].decode("utf-8")
+                new_text = _stamp_append(updated, span, stamp, post.metadata)
+            except (ValueError, TypeError, yaml.YAMLError, SectionNotFoundError, SectionAmbiguousError) as e:
                 return [TextContent(type="text", text=f"Error: {e}")]
 
             if new_links_introduced(post.content, new_body):
@@ -1039,18 +1190,14 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 except ValidationError as e:
                     return [TextContent(type="text", text=f"Error: {e}")]
 
-            post.content = new_body
-            # Provenance (I-12, §3.2): the stamp goes into post.metadata BEFORE
-            # frontmatter.dumps, inside the lock we already hold. An append
-            # rebuilds the whole frontmatter anyway, so the field means "who
-            # wrote this note last", not "who authored it" (§3.1).
-            post.metadata["written_by"] = stamp
-            new_text = frontmatter.dumps(post) + "\n"
             canonical = rel_path.removesuffix(".md")
             broken_before = _storage.count_broken_outgoing(canonical)
-            _write_note_body_unlocked(rel_path, new_text, "append", post.metadata.get("title", ""))
-        msg = f"Appended to '{arguments['section']}' in {rel_path}"
-        msg += _write_counter(canonical, broken_before)
+            publication.path = rel_path
+            if error := publication.publish(new_text, "append", post.metadata.get("title", "")):
+                return [error]
+        label = "EOF" if target == "eof" else f"'{selected}'"
+        msg = f"Appended to {label} in {arguments['path']}"
+        msg += _optional_write_counter(canonical, broken_before)
         return [TextContent(type="text", text=msg)]
 
     elif name == "brain_patch":
@@ -1060,12 +1207,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             AnchorAmbiguousError,
         )
 
-        rel_path = arguments["path"]
-        file_path = (_vault_path / rel_path).resolve()
-        if not file_path.is_relative_to(_vault_path.resolve()):
-            return [TextContent(type="text", text="Error: path must be within vault")]
-        if not file_path.exists():
-            return [TextContent(type="text", text=f"Error: note not found: {rel_path}")]
+        try:
+            rel_path, file_path = managed_note_path(_vault_path, arguments["path"])
+        except (OSError, ValueError) as e:
+            return [TextContent(type="text", text=f"Error: {e}")]
 
         # Body and frontmatter are two independent edits, either or both. They
         # cannot be confused: the body is reachable ONLY through `anchor`, a
@@ -1090,8 +1235,14 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         # Read-modify-write must be atomic: hold the per-note lock for the
         # entire cycle so a concurrent patch cannot read stale content and
         # clobber the first writer's changes (mirrors brain_append).
-        with note_write_lock(_vault_path, rel_path):
-            raw = file_path.read_text(encoding="utf-8")
+        with _guarded_note_lock(rel_path) as publication:
+            try:
+                rel_path, file_path = managed_note_path(_vault_path, rel_path)
+                raw = file_path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return [TextContent(type="text", text=f"Error: note not found: {rel_path}")]
+            except (OSError, ValueError) as e:
+                return [TextContent(type="text", text=f"Error: {e}")]
             post = frontmatter.loads(raw)
             previous_title = str(post.metadata.get("title") or "")
             new_body = post.content
@@ -1147,10 +1298,11 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             new_text = frontmatter.dumps(post) + "\n"
             canonical = rel_path.removesuffix(".md")
             broken_before = _storage.count_broken_outgoing(canonical)
-            _write_note_body_unlocked(rel_path, new_text, "patch",
-                                      post.metadata.get("title", ""))
+            publication.path = rel_path
+            if error := publication.publish(new_text, "patch", post.metadata.get("title", "")):
+                return [error]
 
-        msg = f"Patched {rel_path}"
+        msg = f"Patched {arguments['path']}"
         # Renaming the title is the one field change with a blast radius:
         # [[links]] resolve by title as well as by path, so every inbound link
         # written as the OLD title stops resolving. brain_rename rewrites
@@ -1158,23 +1310,26 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         # least we can do is say which notes just lost their link — a count
         # would report that a problem exists while withholding where it is.
         new_title = str(post.metadata.get("title") or "")
-        if previous_title and new_title != previous_title:
-            was = previous_title.strip().lower()
-            broken_by_rename = sorted({
-                rel["from_name"]
-                for rel in _storage.get_relations(canonical, "incoming")
-                if (rel.get("raw_target") or "").replace(r"\|", "|")
-                   .split("|", 1)[0].strip().lower() == was
-            })
-            if broken_by_rename:
-                shown = ", ".join(broken_by_rename[:5])
-                more = len(broken_by_rename) - 5
-                msg += (f"\n\nwarning: {len(broken_by_rename)} inbound link(s) "
-                        f"were written as [[{previous_title}]] and no longer "
-                        f"resolve: {shown}")
-                if more > 0:
-                    msg += f", and {more} more"
-        msg += _write_counter(canonical, broken_before)
+        try:
+            if previous_title and new_title != previous_title:
+                was = previous_title.strip().lower()
+                broken_by_rename = sorted({
+                    rel["from_name"]
+                    for rel in _storage.get_relations(canonical, "incoming")
+                    if (rel.get("raw_target") or "").replace(r"\|", "|")
+                       .split("|", 1)[0].strip().lower() == was
+                })
+                if broken_by_rename:
+                    shown = ", ".join(broken_by_rename[:5])
+                    more = len(broken_by_rename) - 5
+                    msg += (f"\n\nwarning: {len(broken_by_rename)} inbound link(s) "
+                            f"were written as [[{previous_title}]] and no longer "
+                            f"resolve: {shown}")
+                    if more > 0:
+                        msg += f", and {more} more"
+        except Exception:
+            logger.warning("Patch succeeded but the inbound-link hint failed", exc_info=True)
+        msg += _optional_write_counter(canonical, broken_before)
         return [TextContent(type="text", text=msg)]
 
     elif name == "brain_context":
@@ -1424,6 +1579,25 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         return [TextContent(type="text", text=_report.render_report(data, full=full))]
 
     return [TextContent(type="text", text=f"Unknown tool: {name}")]
+
+
+# SDK input-validation errors may include the rejected value. Bound them too,
+# without changing the validation or response conventions of the other tools.
+_sdk_call_tool = app.request_handlers[types.CallToolRequest]
+
+
+async def _bounded_read_request(request: types.CallToolRequest) -> types.ServerResult:
+    result = await _sdk_call_tool(request)
+    if (request.params.name == "brain_read" and isinstance(result.root, types.CallToolResult)
+            and not fits_result(result.root)):
+        return types.ServerResult(types.CallToolResult(
+            content=[TextContent(type="text", text="Error: read response exceeded the limit")],
+            isError=True,
+        ))
+    return result
+
+
+app.request_handlers[types.CallToolRequest] = _bounded_read_request
 
 
 def main():

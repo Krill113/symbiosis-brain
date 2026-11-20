@@ -185,7 +185,7 @@ def child(vault, args, ready, start, observed, release, response, winner, first_
                                             os.name != "nt", reason="Windows case aliases"))])
 def test_guarded_writer_races(vault, mode, alias):
     ctx = mp.get_context("spawn")
-    for name in ("target", "other"):
+    for name in ("x", "other"):
         assert call("brain_write", **(ARGS | {"path": f"wiki/{name}.md"})).startswith("Saved:")
     if mode != "create":
         assert call("brain_write", **ARGS).startswith("Saved:")
@@ -196,7 +196,7 @@ def test_guarded_writer_races(vault, mode, alias):
     tasks = []
     release = ctx.Event()
     for winning in (True, False):
-        body = "Winner [[wiki/target]]" if winning else "Loser [[wiki/other]]"
+        body = "Winner [[wiki/x]]" if winning else "Loser"
         args = ARGS | mode_args | {"body": body, "path": PATH if winning else alias}
         tool = "brain_write"
         if winning and mode == "append":
@@ -231,9 +231,9 @@ def test_guarded_writer_races(vault, mode, alias):
             proc.join(10)
             assert proc.exitcode == 0
         raw, stored, relations, vec, log = snapshot(vault)
-        assert raw == winning_bytes and b"Winner [[wiki/target]]" in raw and b"Loser" not in raw
+        assert raw == winning_bytes and b"Winner [[wiki/x]]" in raw and b"Loser" not in raw
         assert server.parse_note(raw.decode())["body"] == stored["content"]
-        assert [(r["from_name"], r["to_name"]) for r in relations] == [("wiki/sample", "wiki/target")]
+        assert [(r["from_name"], r["to_name"]) for r in relations] == [("wiki/sample", "wiki/x")]
         import struct
         expected = embedding([stored["title"] + chr(10) + stored["content"]], None)[0]
         assert struct.unpack(f"<{len(expected)}f", vec[0]) == tuple(expected)
@@ -349,10 +349,10 @@ def test_alias_reply_acknowledges_only_requested_note(vault):
 
 @pytest.mark.parametrize("stage", ["publish", "log", "note/index", "vector", "counter"])
 def test_guarded_commit_failure_boundaries(vault, monkeypatch, stage):
-    assert call("brain_write", **(ARGS | {"path": "wiki/target.md"})).startswith("Saved:")
+    assert call("brain_write", **(ARGS | {"path": "wiki/x.md"})).startswith("Saved:")
     assert call("brain_write", **ARGS).startswith("Saved:")
     before = snapshot(vault)
-    args = ARGS | dict(mode="replace", expected_revision=revision(vault / PATH), body="New [[wiki/target]]")
+    args = ARGS | dict(mode="replace", expected_revision=revision(vault / PATH), body="New [[wiki/x]]")
     def fail(*a, **kw):
         raise OSError("synthetic stage failure")
     if stage == "publish":
@@ -380,10 +380,10 @@ def test_guarded_commit_failure_boundaries(vault, monkeypatch, stage):
     after = snapshot(vault)
     if stage == "publish":
         assert after == before
-        assert sorted((vault / "wiki").iterdir()) == sorted([vault / PATH, vault / "wiki/target.md"])
+        assert sorted((vault / "wiki").iterdir()) == sorted([vault / PATH, vault / "wiki/x.md"])
         assert result.startswith("Error: WRITE_NOT_COMMITTED"), result
         return
-    assert b"New [[wiki/target]]" in after[0] and after[1]["content"] == args["body"]
+    assert b"New [[wiki/x]]" in after[0] and after[1]["content"] == args["body"]
     assert (after[4] == before[4]) == (stage == "log")
     assert (after[2] == before[2]) == (stage == "note/index")
     assert (after[3] == before[3]) == (stage in ("note/index", "vector"))
@@ -424,7 +424,7 @@ def test_interrupted_publication_has_no_success_response(vault):
 
 @pytest.mark.parametrize('vector_fails', [False, True])
 def test_lock_release_preserves_known_commit(vault, monkeypatch, vector_fails):
-    assert call('brain_write', **(ARGS | {'path': 'wiki/target.md'})).startswith('Saved:')
+    assert call('brain_write', **(ARGS | {'path': 'wiki/x.md'})).startswith('Saved:')
     assert call('brain_write', **ARGS).startswith('Saved:')
     before = snapshot(vault)
     lock = write_lock._lock_path_for(vault, PATH)
@@ -440,7 +440,7 @@ def test_lock_release_preserves_known_commit(vault, monkeypatch, vector_fails):
         def fail(*_):
             raise OSError('synthetic vector failure')
         monkeypatch.setattr(server._search, 'index_note', fail)
-    body = 'New [[wiki/target]]'
+    body = 'New [[wiki/x]]'
     try:
         result = call('brain_write', **(ARGS | dict(mode='replace', expected_revision=revision(vault / PATH), body=body)))
     except PermissionError as exc:
@@ -448,7 +448,7 @@ def test_lock_release_preserves_known_commit(vault, monkeypatch, vector_fails):
     after = snapshot(vault)
     assert observed == [after[0]] and after[0] != before[0] and lock.exists()
     assert after[0].endswith(body.encode() + bytes([10])) and after[1]['content'] == body
-    assert after[2] == [{'from_name': 'wiki/sample', 'to_name': 'wiki/target', 'raw_target': 'wiki/target'}]
+    assert after[2] == [{'from_name': 'wiki/sample', 'to_name': 'wiki/x', 'raw_target': 'wiki/x'}]
     assert (after[3] == before[3]) == vector_fails
     assert after[4].startswith(before[4]) and after[4][len(before[4]):].count(b'| write | wiki/sample.md |') == 1
     assert result.startswith('Error: WRITE_COMMITTED_REPAIR_NEEDED'), result

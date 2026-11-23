@@ -201,7 +201,7 @@ flowchart TD
 
 **Hooks (7 events, all bash):**
 - `SessionStart` — scope resolution, server prewarm, MCP roster cache
-- `UserPromptSubmit` — hybrid recall + tool-route hints, injected as `[memory: N hits]` / `[route]`
+- `UserPromptSubmit` — hybrid recall and tool-route hints, injected as `[memory: N hits]` / `[route]`. For a fully authorized vault, set `SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT` to its absolute path in the trusted hook environment. On eligible project prompts, Brain preserves local recall and appends up to two other-project paths and summaries from the ordinary global top five, in order, under `[external memory — verify before use]`. It reuses the existing index, skips closed or changed sources and leaves local output alone on timeout. Do not set this grant for partially authorized vaults. Set `SYMBIOSIS_BRAIN_CROSS_PROJECT=0` in the hook environment to disable only the external layer.
 - `PreToolUse` — pre-action recall before Edit / Write / Task / Agent / MultiEdit / NotebookEdit, route hints for a subagent's prompt, plus instant action-rule warnings on Bash / PowerShell commands
 - `PostToolUse` — records the context % at the moment memory was written, so the `Stop` delta-guard measures growth since the last save
 - `Stop` — context-threshold save reminder (default zones 25 / 35 / 45%)

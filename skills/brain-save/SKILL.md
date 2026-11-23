@@ -76,6 +76,7 @@ Ask yourself: **"Is this needed in a FUTURE session? Can it be easily derived fr
 
 - If NO to the first or YES to the second → don't save. Stop here.
 - Save: decisions with reasoning, patterns, mistakes/gotchas, user preferences, research findings, cross-project relationships.
+- If the owner names a condition or consequence that drove a decision, keep that detail. Do not invent an unstated reason.
 - Don't save: file structure (read code), task progress (use tasks), git history (use git log), anything already in CLAUDE.md.
 
 ### Step 2: Deduplication check — BLOCKING

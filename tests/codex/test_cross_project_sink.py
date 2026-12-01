@@ -54,6 +54,10 @@ def traced_communicate(process, raw, deadline):
 supervisor._communicate_prompt = traced_communicate
 worker = supervisor._worker_command
 trace_worker = """
+import faulthandler
+import time
+worker_started = time.monotonic()
+faulthandler.dump_traceback_later(5, repeat=True)
 from symbiosis_brain.search import SearchEngine
 SearchEngine._try_load_vec = lambda self: False
 from symbiosis_brain.adapters.codex import adapter

@@ -1,7 +1,8 @@
 import re
+from dataclasses import dataclass
 from typing import TypedDict
 
-from symbiosis_brain.markdown_parser import _mask_code_regions
+from symbiosis_brain.markdown_parser import _fence_marker, _mask_code_regions
 
 # Matches any ATX heading h1-h6 (`#`..`######`). Single capture group = the
 # heading text. SC1: append targets any level (not just h2).
@@ -173,3 +174,125 @@ def replace_anchor(body: str, anchor: str, replacement: str) -> str:
     if original_uses_crlf:
         new_body = new_body.replace("\n", "\r\n")
     return new_body
+
+
+_ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+([^\r\n]*))?$")
+_FRONTMATTER_LINE = re.compile(rb"(?m)^-{3,}[ \t]*(?:\r?\n|$)")
+
+
+@dataclass(frozen=True)
+class Heading:
+    level: int
+    name: str
+    heading_offset: int
+    end_offset: int
+
+
+def frontmatter_span(raw: bytes) -> tuple[int, int, int] | None:
+    """Return YAML start, YAML end and body start in the original bytes."""
+    stripped = raw.lstrip()
+    opening = _FRONTMATTER_LINE.match(stripped)
+    if opening is None:
+        return None
+    start = len(raw) - len(stripped) + opening.end()
+    closing = _FRONTMATTER_LINE.search(raw, start)
+    if closing is None:
+        raise ValueError("unclosed frontmatter")
+    return start, closing.start(), closing.end()
+
+
+def _scan(raw: bytes, start: int):
+    headings = []
+    fence = None
+    offset = start
+    for chunk in raw[start:].split(b"\n"):
+        line = chunk.decode("utf-8").removesuffix("\r")
+        stripped = line.lstrip(" ")
+        marker = _fence_marker(stripped) if len(line) - len(stripped) <= 3 else None
+        if fence:
+            if (marker and marker[0] == fence[0] and marker[1] >= fence[1]
+                    and not stripped[marker[1]:].strip()):
+                fence = None
+        elif marker:
+            fence = marker
+        else:
+            match = _ATX.fullmatch(line)
+            if match:
+                name = (match[2] or "").strip()
+                headings.append((len(match[1]), name, offset))
+        offset += len(chunk) + 1
+    return headings, fence is not None
+
+
+def scan_headings(raw: bytes, *, body_offset: int) -> list[Heading]:
+    """Ordered headings with absolute UTF-8 offsets, outside fenced code."""
+    entries, _ = _scan(raw, body_offset)
+    ends = [offset for _, _, offset in entries[1:]] + [len(raw)]
+    return [Heading(level, name, offset, end)
+            for (level, name, offset), end in zip(entries, ends)]
+
+
+def _shorthand(section: str) -> str:
+    value = section.strip(" \t")
+    return re.sub(r"^#{1,6}[ \t]+", "", value, count=1)
+
+
+def select_heading(headings: list[Heading], *, section: str | None,
+                   heading_offset: int | None) -> Heading:
+    if heading_offset is not None:
+        if section is not None or type(heading_offset) is not int or heading_offset < 0:
+            raise ValueError("invalid heading selector")
+        matches = [heading for heading in headings if heading.heading_offset == heading_offset]
+    else:
+        if (not isinstance(section, str) or not section.strip()
+                or len(section.splitlines()) != 1 or section.splitlines()[0] != section):
+            raise ValueError("section must be a nonblank single line")
+        matches = [heading for heading in headings if heading.name == section]
+        if not matches:
+            shorthand = _shorthand(section)
+            matches = [heading for heading in headings if heading.name == shorthand]
+    if len(matches) > 1:
+        raise SectionAmbiguousError("section is ambiguous; choose its heading offset from the outline")
+    if not matches:
+        raise SectionNotFoundError("section not found; see the note outline")
+    return matches[0]
+
+
+def insert_section_block(raw: bytes, *, body_offset: int, section: str | None,
+                         heading_offset: int | None, eof: bool, create_if_missing: bool,
+                         content: str) -> tuple[bytes, str | None]:
+    heading = None
+    new_name = None
+    if not eof:
+        headings = scan_headings(raw, body_offset=body_offset)
+        try:
+            heading = select_heading(headings, section=section, heading_offset=heading_offset)
+        except SectionNotFoundError:
+            if not create_if_missing or section is None:
+                raise
+            new_name = _shorthand(section)
+            header = f"## {new_name}\n".encode("utf-8")
+            choices = scan_headings(header, body_offset=0)
+            if (len(choices) != 1 or choices[0].name != new_name
+                    or any(h.name == new_name for h in headings)):
+                raise ValueError("section cannot be created as one selectable heading")
+    offset = heading.end_offset if heading else len(raw)
+    if offset == len(raw) and _scan(raw, body_offset)[1]:
+        raise ValueError("cannot append inside an open fence")
+    if _scan(content.encode("utf-8"), 0)[1]:
+        raise ValueError("append content leaves an open fence")
+    before, after = raw[:offset], raw[offset:]
+    last_lf = before.rfind(b"\n")
+    eol = b"\r\n" if last_lf > 0 and before[last_lf - 1:last_lf] == b"\r" else b"\n"
+    sep = eol if before and not before.endswith(bytes([10])) else b""
+    if before[body_offset:]:
+        stripped = before.removesuffix(eol)
+        sep = eol * (not before.endswith(b"\n"))
+        if not (stripped.endswith(b"\n") and before.endswith(eol)):
+            sep += eol
+    block = content.replace("\r\n", "\n").encode("utf-8").replace(b"\n", eol)
+    if new_name is not None:
+        block = f"## {new_name}".encode("utf-8") + eol * 2 + block
+    return before + sep + block + eol * (2 if after else 1) + after, (
+        heading.name if heading else new_name
+    )

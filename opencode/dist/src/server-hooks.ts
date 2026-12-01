@@ -159,12 +159,14 @@ export function createServerHooks(input: ServerHookDependencies, settings: Coord
       const state = await ensureSessionLocation(sessionId)
       if (state.staleLocation) return
       if (!state.childKnown && input.isChildSession) {
-        try { state.child = await input.isChildSession(sessionId) }
-        catch {
-          state.child = false
+        try {
+          state.child = await input.isChildSession(sessionId)
+          state.childKnown = true
+        } catch {
+          // Preserve scoped recall without opting an unclassified session into external recall.
+          state.child = true
           try { input.onDiagnostic?.('session_metadata_unavailable') } catch { /* diagnostics never affect host behavior */ }
         }
-        state.childKnown = true
       }
       const message = record(output.message)
       const messageId = typeof message?.id === 'string' ? message.id : hookInput.messageID

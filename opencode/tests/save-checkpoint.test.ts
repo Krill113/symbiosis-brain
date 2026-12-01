@@ -219,3 +219,25 @@ test('session disposal drops pending checkpoint state', () => {
   cp.appendPending('a', 'read', result)
   assert.equal(result.output, 'ORIGINAL')
 })
+
+
+test('guarded save envelopes acknowledge only completed section and EOF appends', () => {
+  const path = 'wiki/sample.md'
+  for (const [name, text, accepted] of [
+    ['brain_write', 'Error: WRITE_CREATE_CONFLICT: note exists', false],
+    ['brain_append', 'Error: WRITE_COMMITTED_REPAIR_NEEDED: wiki/sample.md; stages=vector', false],
+    ['brain_append', "Appended to 'Updates' in wiki/sample.md", true],
+    ['brain_append', 'Appended to EOF in wiki/sample.md', true],
+  ] as const) {
+    const tool = `symbiosis-brain_${name}`
+    const cp = createSaveCheckpoints()
+    cp.onActivity('a', 1)
+    cp.onTodo('a', [{ status: 'in_progress' }])
+    cp.onBrainStart('a', 'call', tool, 1, path)
+    cp.onTodo('a', [{ status: 'completed' }])
+    cp.onBrainResult('a', 'call', tool, { isError: false, content: [{ type: 'text', text }] })
+    const result = { title: 'Read', output: 'ORIGINAL', metadata: {} }
+    cp.appendPending('a', 'read', result)
+    assert.equal(result.output === 'ORIGINAL', accepted)
+  }
+})

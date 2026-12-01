@@ -20,12 +20,16 @@ LOCK_DIR = Path(tempfile.gettempdir())
 
 
 def _lock_id(vault_path: Path, rel_path: str) -> str:
-    raw = f"{Path(vault_path).resolve()}::{rel_path}".encode("utf-8")
+    raw = os.path.normcase(f"{Path(vault_path).resolve()}::{rel_path}").encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
 def _lock_path_for(vault_path: Path, rel_path: str) -> Path:
     return LOCK_DIR / f"sb-write-{_lock_id(vault_path, rel_path)}.lock"
+
+
+class NoteLockReleaseError(OSError):
+    """The held lock could not be removed on exit."""
 
 
 @contextmanager
@@ -34,6 +38,8 @@ def note_write_lock(
     rel_path: str,
     timeout_s: int = 60,
     poll_s: float = 0.05,
+    *,
+    reap_stale: bool = True,
 ):
     """Acquire a per-note write lock; yield; release on exit (even on exception).
 
@@ -60,7 +66,7 @@ def note_write_lock(
                 age = time.time() - lockfile.stat().st_mtime
             except FileNotFoundError:
                 continue  # racy unlink — retry acquire
-            if age >= timeout_s * 2:
+            if reap_stale and age >= timeout_s * 2:
                 try:
                     lockfile.unlink()
                 except FileNotFoundError:
@@ -79,4 +85,6 @@ def note_write_lock(
                 lockfile.unlink()
             except FileNotFoundError:
                 pass
+            except OSError as exc:
+                raise NoteLockReleaseError("could not release note lock") from exc
         return

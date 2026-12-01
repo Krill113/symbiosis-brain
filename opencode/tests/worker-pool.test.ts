@@ -4,6 +4,107 @@ import { PassThrough, Writable } from 'node:stream'
 import test from 'node:test'
 import { createWorkerPool, type WorkerProcess } from '../src/worker-pool.ts'
 import type { ContextRequest } from '../src/protocol.ts'
+import { createCoordinator } from '../src/coordinator.ts'
+import { createServerHooks } from '../src/server-hooks.ts'
+import { createSaveCheckpoints } from '../src/save-checkpoint.ts'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+test('real worker spawn inherits the grant and kill switch only from the launch environment', { skip: !process.env.VIRTUAL_ENV }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sb-worker-env-'))
+  const grant = 'SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT'
+  const kill = 'SYMBIOSIS_BRAIN_CROSS_PROJECT'
+  const previous = [process.env[grant], process.env[kill]]
+  const moduleDir = join(root, 'symbiosis_brain', 'adapters', 'opencode')
+  const pythonExe = process.platform === 'win32' ? join(process.env.VIRTUAL_ENV!, 'Scripts', 'python.exe') : join(process.env.VIRTUAL_ENV!, 'bin', 'python')
+  try {
+    await mkdir(moduleDir, { recursive: true })
+    await writeFile(join(root, 'symbiosis_brain', '__init__.py'), '')
+    await writeFile(join(moduleDir, '__main__.py'), `import json, os, sys
+role = sys.argv[sys.argv.index('--role') + 1]
+print(json.dumps(dict(version=1, kind='hello', role=role, ready=True)), flush=True)
+for raw in sys.stdin:
+    req = json.loads(raw)
+    text = json.dumps([os.getenv('${grant}'), os.getenv('${kill}')])
+    reply = {k: req[k] for k in ('version', 'requestId', 'sessionId', 'generation', 'capabilityRevision')}
+    print(json.dumps(dict(reply, kind='result', status='ok', scope=None, diagnostics=[], blocks=[dict(id='env', text=text, priority=0, category='bootstrap')])), flush=True)
+`)
+    for (const allowed of [false, true]) {
+      if (allowed) process.env[grant] = root
+      else delete process.env[grant]
+      process.env[kill] = '0'
+      const pool = createWorkerPool({ pythonExe, packageDir: root, vault: root,
+        env: { PYTHONPATH: root, [grant]: '/synthetic/untrusted', [grant.toLowerCase()]: '/synthetic/alias', [kill]: '1' } })
+      try {
+        const response = await pool.request(request('configuration-probe'))
+        assert.equal(response.status, 'ok')
+        assert.deepEqual(JSON.parse(response.blocks[0]!.text), [allowed ? root : null, '0'])
+      } finally { await pool.dispose() }
+    }
+  } finally {
+    for (const [i, key] of [grant, kill].entries()) {
+      if (previous[i] === undefined) delete process.env[key]
+      else process.env[key] = previous[i]
+    }
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('ordinary chat appends a timely second frame but retains baseline when the suffix misses the transform window', async () => {
+  const suffix = 'Cross-project memory: synthetic external technique'
+  let releaseLate: (() => void) | undefined
+  let expire!: () => void
+  let now = 0
+  const cwd = '/synthetic/project'
+  const pool = createWorkerPool({ pythonExe: 'python', packageDir: '.', vault: '/synthetic/vault', cwd }, (role) => {
+    const worker = new FakeWorker(role, (req) => {
+      if (req.operation !== 'recall') return worker.reply(req)
+      const frame = { version: 1, kind: 'result', requestId: req.requestId, sessionId: req.sessionId,
+        generation: req.generation, capabilityRevision: req.capabilityRevision, status: 'ok', scope: req.scope, diagnostics: [] }
+      const send = (value: object) => worker.stdout.write(`${JSON.stringify(value)}\n`)
+      send({ ...frame, more: true, blocks: [{ id: 'memory:sample/local.md', text: 'Synthetic local baseline', priority: 50, category: 'memory' }] })
+      const finish = () => { send({ ...frame, blocks: [], suffix }) }
+      if (req.query.includes('late')) {
+        releaseLate = finish
+        setImmediate(() => { now += 100; expire() })
+      } else setImmediate(finish)
+    })
+    return worker
+  })
+  const caps = async () => ({ tools: [], skills: [], mcp: [], revision: 0 })
+  const coordinator = createCoordinator({ cwd, boundary: cwd, scope: 'sample', prepareBudgetMs: 100 }, pool,
+    { now: () => now, waitUntil: () => new Promise<void>((resolve) => { expire = resolve }) }, caps,
+    { match: async () => [], matchDetailed: async () => ({ status: 'ok', blocks: [] }), dispose: async () => {}, diagnostics: [] })
+  const hooks = createServerHooks({ coordinator, checkpoints: createSaveCheckpoints(), capabilities: caps,
+    runtime: () => ({ python: 'python', vault: '/synthetic/vault', tools: cwd, scope: 'sample' }),
+    hostContext: () => ({ cwd, boundary: cwd, shell: 'bash' }) }, { cwd, boundary: cwd, scope: 'sample' })
+  async function turn(id: string) {
+    await hooks['chat.message']!({ sessionID: 's' } as never, { message: { id, role: 'user' }, parts: [{ type: 'text', text: `Investigate ${id} synthetic fixture` }] } as never)
+    return transform()
+  }
+  async function transform() {
+    const output = { system: ['original'] }
+    await hooks['experimental.chat.system.transform']!({ sessionID: 's', model: {} } as never, output)
+    return output.system[1]
+  }
+  try {
+    const timely = await turn('timely')
+    assert.ok(timely?.includes('Synthetic local baseline'))
+    assert.ok(timely?.endsWith(suffix), 'the existing system transform appends the external suffix')
+    const late = await turn('late')
+    assert.ok(late?.includes('Synthetic local baseline'))
+    assert.ok(!late?.includes(suffix))
+    const repeat = transform()
+    const outcome = await Promise.race([repeat.then(() => 'baseline'), new Promise<string>((resolve) => setImmediate(() => resolve('still waiting')))])
+    releaseLate!()
+    assert.equal(outcome, 'baseline', 'a subsequent transform must not wait again for an expired suffix')
+    assert.equal(await repeat, late)
+    assert.equal(await transform(), late, 'an expired suffix cannot enter a subsequent transform')
+  } finally {
+    await coordinator.dispose()
+  }
+})
 
 class FakeWorker extends EventEmitter implements WorkerProcess {
   stdin: Writable = new PassThrough()

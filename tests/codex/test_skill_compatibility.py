@@ -240,8 +240,8 @@ def test_original_ritual_steps_remain_in_order(name: str) -> None:
 @pytest.mark.parametrize(
     ("name", "digest"),
     (
-        ("brain-recall", "52f83f15881866cbd2d05ef62728b2ba5f90c41a482bccdd8f0eaea35da5589e"),
-        ("brain-welcome", "31ccbde2e129d954f8ca965f8d3ecd4111a8069088782f668b474181a8db3a9d"),
+        ("brain-recall", "1beef40dae9cab20eae6e90af825a826f7bd664afa1efc8fce9fdfaedfb88012"),
+        ("brain-welcome", "7e084b212435c251d83e606edd05a5b746cebae3ff065c0c8c27889e1044a002"),
     ),
 )
 def test_skills_without_unsupported_calls_stay_byte_for_byte_canonical(
@@ -576,3 +576,52 @@ def test_native_save_fallback_never_guesses_a_memory_path() -> None:
     assert "report the knowledge as unsaved" in flat
     assert "do not guess" in flat.lower()
     assert "Claude Code default" in flat
+
+
+def test_legacy_read_and_bootstrap_pairing():
+    init = _text("brain-init")
+    assert "Error: READ_TOO_LARGE" in init
+    oversized = init.split("Error: READ_TOO_LARGE", 1)[1].split("### Step 4.5", 1)[0]
+    assert "view=outline" in oversized and "view=section" in oversized
+    assert "present, not missing" in oversized and "Do not run recovery" in oversized
+    for name in ("brain-recall", "brain-backfill-gists"):
+        guidance = _text(name)
+        assert "READ_TOO_LARGE" in guidance and "view=section" in guidance
+
+
+@pytest.mark.parametrize("modes,revision,reconnected,verified,allow", [
+    (["create", "replace"], True, False, True, True),
+    ([], False, False, True, False),
+    (["create", "replace"], True, True, False, False),
+    ([], False, False, False, False),
+])
+def test_guarded_skill_endpoint_matrix(modes, revision, reconnected, verified, allow):
+    guidance = _text("brain-save")
+    assert "active endpoint" in guidance and "advertises" in guidance
+    assert "mode=replace" in guidance and "expected_revision" in guidance
+    assert "after reconnect" in guidance and "do not send" in guidance
+    calls = []
+    if verified and "replace" in modes and revision:
+        calls.append(dict(mode="replace", expected_revision="0" * 64))
+    assert bool(calls) == allow
+    if reconnected and not verified:
+        assert not calls
+    for name in ("brain-project-init", "brain-welcome"):
+        assert "Do not retry as replace" in _text(name)
+
+
+
+@pytest.mark.parametrize('outcome,destination,expected', [
+    ('partial', 'wiki/old.md', []), ('unknown', 'wiki/new.md', []),
+    ('saved', 'wiki/old.md', ['confirm']), ('saved', 'wiki/new.md', ['confirm', 'wiki/old.md']),
+])
+def test_guarded_save_closure(outcome, destination, expected):
+    closure = _text('brain-save').split('### Step 7:', 1)[1].split('### MCP fallback', 1)[0]
+    assert 'Terminal triage' in closure and 'do not claim success or perform follow-up mutations' in closure
+    assert 'distinct predecessor' in closure and 'Never retire an in-place replacement' in closure
+    actions = []
+    if outcome == 'saved':
+        actions.append('confirm')
+        if destination != 'wiki/old.md':
+            actions.append('wiki/old.md')
+    assert actions == expected

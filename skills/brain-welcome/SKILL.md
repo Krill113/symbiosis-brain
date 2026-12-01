@@ -99,6 +99,8 @@ through `brain-save` only if the user requests them; skip this step's write.
 For a new profile, write `CRITICAL_FACTS.md` via `brain_write` with
 `scope: global`, `type: wiki`, `tags: [user-profile, bootstrap, critical]`,
 `title: Critical Facts — User Profile`, and `gist: <summary, at most 80 chars>`.
+This is a create. On a conflict, inspect the existing note and only proceed if it is the intended one. Do not retry as replace.
+
 Keep the body at most 150 tokens: stated role, current work and relevant
 facts in the user's language. Include tools or strengths only if supplied.
 If the user agreed to an incomplete profile, mark missing information with

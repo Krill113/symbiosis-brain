@@ -434,6 +434,75 @@ def _decode_worker_output(stdout: bytes) -> dict[str, object] | None:
     return value if isinstance(value, dict) else None
 
 
+def _communicate_prompt(process, raw: bytes, deadline: float):
+    """Read complete lines as they arrive, including on Windows timeout."""
+    events = queue.Queue(maxsize=4)
+
+    def exchange():
+        try:
+            process.stdin.write(raw)
+            process.stdin.close()
+            for _ in range(3):
+                line = process.stdout.readline(65537)
+                if not line:
+                    break
+                events.put(line)
+                if len(line) > 65536:
+                    break
+            events.put(process.wait())
+        except (OSError, ValueError):
+            events.put(-1)
+
+    threading.Thread(target=exchange, daemon=True).start()
+    baseline = final = None
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            item = events.get(timeout=remaining)
+        except queue.Empty:
+            break
+        if time.monotonic() >= deadline:
+            break
+        if isinstance(item, int):
+            if item == 0 and final is not None:
+                if baseline is None or _keeps_prompt_prefix(baseline, final):
+                    return final, True
+            return baseline, item == 0
+        if len(item) <= 65536 and item.endswith(b'\n'):
+            if item.startswith(b'B:') and baseline is None:
+                response = _decode_worker_output(item[2:])
+                if _keeps_prompt_prefix(response, response):
+                    baseline = response
+                    # Keep the outer deadline and contain a stalled optional read.
+                    committed_at = time.monotonic()
+                    try:
+                        from symbiosis_brain.cross_project import WATCHDOG_SECONDS
+                    except Exception:
+                        return baseline, False
+                    deadline = min(deadline, committed_at + WATCHDOG_SECONDS)
+            elif final is None:
+                final = _decode_worker_output(item)
+                if baseline is not None and _keeps_prompt_prefix(baseline, final):
+                    # This complete final JSON follows the committed baseline. There
+                    # is no more prompt work; don't wait for native interpreter teardown.
+                    return final, False
+    return baseline, False
+
+
+def _keeps_prompt_prefix(baseline, response):
+    if not isinstance(baseline, dict) or not isinstance(response, dict):
+        return False
+    old = baseline.get('hookSpecificOutput')
+    new = response.get('hookSpecificOutput')
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return False
+    if old.get('hookEventName') != 'UserPromptSubmit' or new.get('hookEventName') != 'UserPromptSubmit':
+        return False
+    prefix, text = old.get('additionalContext', ''), new.get('additionalContext', '')
+    return isinstance(prefix, str) and isinstance(text, str) and (
+        text == prefix or text.startswith(prefix + '\n\n') or not prefix
+    )
+
+
 def run_cli(argv: Sequence[str]) -> int:
     """Run one Codex hook with a deadline starting at this stdlib boundary."""
     started = time.monotonic()
@@ -468,6 +537,13 @@ def run_cli(argv: Sequence[str]) -> int:
             _terminate_owned_process(owned)
             owned = None
             _safe_emit(_continue_response())
+            return 0
+        if event == 'UserPromptSubmit':
+            response, completed = _communicate_prompt(owned.process, raw, deadline)
+            if not completed or not _release_successful_process(owned):
+                _terminate_owned_process(owned)
+            owned = None
+            _safe_emit(response if response is not None else _continue_response())
             return 0
         try:
             stdout, _stderr = owned.process.communicate(
@@ -530,4 +606,5 @@ def worker_main(argv: Sequence[str]) -> int:
     return adapter._worker_main_from_raw(
         ["--vault", vault, "--event", event],
         raw.decode("utf-8", errors="replace"),
+        deadline=deadline,
     )

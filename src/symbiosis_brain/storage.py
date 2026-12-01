@@ -38,6 +38,15 @@ class Storage:
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._create_tables()
 
+    @classmethod
+    def from_readonly_connection(cls, db_path: Path, connection: sqlite3.Connection):
+        """Borrow a read-only snapshot without migrations or write PRAGMAs."""
+        store = cls.__new__(cls)
+        store.db_path = db_path
+        store._conn = connection
+        connection.row_factory = sqlite3.Row
+        return store
+
     def _create_tables(self):
         self._conn.executescript("""
             CREATE TABLE IF NOT EXISTS notes (

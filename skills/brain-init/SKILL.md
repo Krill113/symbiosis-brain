@@ -156,6 +156,8 @@ Call `brain_list(scope=<scope>)`.
 
 Call `brain_read("<scope>/<scope>.md (legacy fallback: projects/<scope>.md)")` directly — deterministic single-file read, no ranking. The project card is the single-source-of-truth for the scope (Roadmap, Current Status, Recent decisions, Active initiatives, Handoff sections). **Keep the loaded content in working memory for Steps 4.5 and 4.6 — do not re-read.**
 
+If `brain_read` returns `Error: READ_TOO_LARGE`, the card is present, not missing. Do not run recovery or try a fallback path. Use `view=outline` to find relevant sections, then `view=section` by unique name or by `heading_offset` with `expected_revision` from the outline. If the outline is empty or unhelpful, or if needed context is in the preamble or frontmatter, read the same card with `view=raw` starting at its first bounded page. Follow `next_position` only for pages you need. Skip umbrella lookup if its metadata was not read; do not re-read the full card.
+
 Budget: typically 1-3K tokens. If the card is unusually large (>15K bytes / ~4K tokens) — note it and skip the umbrella search in Step 4.5 to stay within budget.
 
 ### Step 4.5: Umbrella-aware bootstrap (only if umbrella ≠ null)

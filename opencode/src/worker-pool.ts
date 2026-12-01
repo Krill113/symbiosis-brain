@@ -30,13 +30,15 @@ export interface WorkerPoolSettings {
 export type SpawnWorker = (role: 'control' | 'retrieval') => WorkerProcess
 
 export interface WorkerPool {
-  request(req: ContextRequest, signal?: AbortSignal): Promise<ContextResult>
+  request(req: ContextRequest, signal?: AbortSignal, onBaseline?: (frame: ContextResult) => void): Promise<ContextResult>
   dispose(): Promise<void>
 }
 
 type Role = 'control' | 'retrieval'
 interface Pending {
   req: ContextRequest
+  baseline?: ContextResult
+  onBaseline?: (frame: ContextResult) => void
   resolve: (result: ContextResult) => void
   reject: (error: Error) => void
   signal?: AbortSignal
@@ -76,11 +78,16 @@ function degraded(req: ContextRequest, reason: string): ContextResult {
 }
 
 function makeSpawn(settings: WorkerPoolSettings): SpawnWorker {
+  // Layered MCP settings must not grant vault-wide access or re-enable the lane.
+  const env = { ...process.env }
+  for (const [key, value] of Object.entries(settings.env ?? {})) {
+    if (!['SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT', 'SYMBIOSIS_BRAIN_CROSS_PROJECT'].includes(key.toUpperCase())) env[key] = value
+  }
   return (role) => spawn(settings.pythonExe, [
     '-m', 'symbiosis_brain.adapters.opencode', '--worker', '--role', role, '--vault', settings.vault,
   ], {
     cwd: settings.packageDir,
-    env: { ...process.env, ...settings.env },
+    env,
     stdio: ['pipe', 'pipe', 'ignore'],
     windowsHide: true,
   }) as WorkerProcess
@@ -132,7 +139,9 @@ export function createWorkerPool(settings: WorkerPoolSettings, spawnWorker: Spaw
 
   function settle(pending: Pending, result: ContextResult): void {
     cleanupPending(pending)
-    pending.resolve(result)
+    if (!pending.baseline) { pending.resolve(result); return }
+    const { more: _, ...baseline } = pending.baseline
+    pending.resolve({ ...baseline, ...(result.suffix ? { suffix: result.suffix } : {}) })
   }
 
   function fail(pending: Pending, error: Error): void {
@@ -247,6 +256,17 @@ export function createWorkerPool(settings: WorkerPoolSettings, spawnWorker: Spaw
       restart(slot)
       return
     }
+    if ((frame.more || frame.suffix !== undefined || current.baseline) && (current.req.origin !== 'user'
+      || current.req.operation !== 'recall' || frame.scope !== current.req.scope
+      || (frame.more ? !!current.baseline : !current.baseline || frame.blocks.length !== 0))) {
+      restart(slot)
+      return
+    }
+    if (frame.more) {
+      current.baseline = frame
+      current.onBaseline?.(frame)
+      return
+    }
     slot.busy = undefined
     if (frame.status === 'ok') {
       slot.restartAttempts = 0
@@ -257,7 +277,7 @@ export function createWorkerPool(settings: WorkerPoolSettings, spawnWorker: Spaw
     schedule(slot)
   }
 
-  function enqueue(slot: Slot, req: ContextRequest, signal?: AbortSignal, timeoutMs = deadlineMs, priority = false): Promise<ContextResult> {
+  function enqueue(slot: Slot, req: ContextRequest, signal?: AbortSignal, timeoutMs = deadlineMs, priority = false, onBaseline?: Pending['onBaseline']): Promise<ContextResult> {
     if (disposed || slot.disposed) return Promise.reject(new Error('worker pool disposed'))
     if (!priority && slot.externalPending >= maxPendingPerSlot) {
       return Promise.resolve(degraded(req, 'queue_full'))
@@ -265,7 +285,7 @@ export function createWorkerPool(settings: WorkerPoolSettings, spawnWorker: Spaw
     if (!priority) slot.externalPending += 1
     return new Promise<ContextResult>((resolve, reject) => {
       const pending: Pending = {
-        req, resolve, reject, signal, sent: false, slot, external: !priority, settled: false,
+        req, resolve, reject, signal, onBaseline, sent: false, slot, external: !priority, settled: false,
         timer: undefined as unknown as ReturnType<typeof setTimeout>,
       }
       pending.timer = scheduleTimer(() => {
@@ -365,9 +385,9 @@ export function createWorkerPool(settings: WorkerPoolSettings, spawnWorker: Spaw
   start(slots.retrieval)
 
   return {
-    request(req, signal) {
+    request(req, signal, onBaseline) {
       if (disposed) return Promise.reject(new Error('worker pool disposed'))
-      return enqueue(slots[roleFor(req.operation)], req, signal)
+      return enqueue(slots[roleFor(req.operation)], req, signal, deadlineMs, false, onBaseline)
     },
     async dispose() {
       if (disposePromise) return disposePromise

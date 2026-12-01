@@ -1,10 +1,9 @@
-# Codex: manual setup for Symbiosis Brain 0.7.1
+# Codex: manual setup for Symbiosis Brain
 
-This guide describes the released 0.7.1 contract. Install 0.7.1 from PyPI;
-older packages do not contain these commands. This guide is not permission to
-modify someone else's profile.
+Install Symbiosis Brain from PyPI. The Codex adapter was introduced in 0.7.1.
+This guide is not permission to modify someone else's profile.
 
-There is **no automatic Codex installer** in this version. Do not run
+There is **no automatic Codex installer**. Do not run
 `setup codex`, `doctor codex`, `uninstall codex`, or `setup claude-code` as a
 substitute. Claude Code does not need to be installed.
 
@@ -40,7 +39,7 @@ worktree by itself does not isolate those locations.
 ## 2. Install the package, not a client profile
 
 ```text
-uv tool install --python 3.14 "symbiosis-brain==0.7.1"
+uv tool install --python 3.14 symbiosis-brain
 symbiosis-brain --version
 symbiosis-brain --help
 symbiosis-brain resources --skills
@@ -296,6 +295,6 @@ intended. Remove only unchanged skill copies you installed and no longer need.
 Shared canonical skills may still be used by another client. Preserve the vault
 and index unless their deletion is separately requested.
 
-There is no automatic Codex repair/uninstall rollback contract in 0.7.1. Do not
+There is no automatic Codex repair/uninstall rollback contract. Do not
 use another client's uninstall command. On a mismatch or uncertain ownership,
 stop and retain evidence rather than repair a live profile automatically.

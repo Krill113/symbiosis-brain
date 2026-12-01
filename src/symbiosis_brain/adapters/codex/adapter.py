@@ -7,6 +7,7 @@ only joins them at the hook boundary and fails open on every hook path.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -127,6 +128,7 @@ class AdapterContext:
     vault: Path
     config: CodexConfig
     now: datetime
+    prompt_deadline: float | None = None
 
 
 def _debug_log(message: str) -> None:
@@ -423,6 +425,20 @@ def _prompt(
     )
     hits: list[dict[str, Any]] = []
     routes: list[dict[str, Any]] = []
+    capture = optional = None
+    if (not skip_recall and context.prompt_deadline is not None
+            and resolution.source == 'marker_v1' and resolution.scope not in (None, 'global')):
+        try:
+            from symbiosis_brain import cross_project
+            from symbiosis_brain.retrieval_log import SERVICE_QUERY_PREFIXES
+            if (cross_project.enabled() and not prompt.lstrip().startswith(('/', *SERVICE_QUERY_PREFIXES))
+                    and not any(request.payload.get(k) is not None for k in ('agent_id', 'agent_type'))
+                    and request.payload.get('source') in (None, 'user')
+                    and isinstance(request.payload.get('cwd'), str) and Path(request.payload['cwd']).is_absolute()):
+                optional = cross_project
+                capture = optional.Capture()
+        except Exception:
+            capture = optional = None
     if skip_recall:
         if (
             context.config.recall.routing_enabled
@@ -453,6 +469,7 @@ def _prompt(
                         routes=route_inputs,
                         routing_environment=environment,
                         vault=context.vault,
+                        **({'capture': capture} if capture is not None else {}),
                     )
                 elif context.config.recall.routing_enabled:
                     routes = _route_only(prompt, request, context, resolution)
@@ -465,7 +482,28 @@ def _prompt(
         routes_fired=bool(routes),
     )
     rendered = _render_prompt_context(hits, routes, discipline)
-    return context_response(request.event, additional_context=rendered)
+    baseline = context_response(request.event, additional_context=rendered)
+    if capture is None or not capture.completed:
+        return baseline
+    now = time.monotonic()
+    if context.prompt_deadline - now < optional.RESERVE_SECONDS:
+        return baseline
+    # Commit the exact bounded legacy response before any optional native I/O.
+    print('B:' + json.dumps(baseline, ensure_ascii=True), flush=True)
+    visible = baseline['hookSpecificOutput'].get('additionalContext', '')
+    deadline = min(now + optional.OPTIONAL_SECONDS,
+                   context.prompt_deadline - (optional.RESERVE_SECONDS - optional.OPTIONAL_SECONDS))
+    try:
+        suffix = optional.hints(context.vault, resolution.scope, prompt, capture, visible,
+                                context.config.recall.excluded_note_types, deadline)
+        if suffix and time.monotonic() < deadline:
+            joined = (visible + '\n\n' if visible else '') + suffix
+            candidate = context_response(request.event, additional_context=joined)
+            if candidate['hookSpecificOutput'].get('additionalContext') == joined:
+                return candidate
+    except Exception:
+        pass
+    return baseline
 
 
 def _pre_tool(
@@ -763,7 +801,7 @@ def _configure_standard_streams() -> None:
             pass
 
 
-def _worker_main_from_raw(argv: Sequence[str], raw: str) -> int:
+def _worker_main_from_raw(argv: Sequence[str], raw: str, *, deadline: float | None = None) -> int:
     """Execute one already-bounded and validated hook request."""
     _configure_standard_streams()
     request: HookRequest | None = None
@@ -783,6 +821,7 @@ def _worker_main_from_raw(argv: Sequence[str], raw: str) -> int:
             vault=vault,
             config=load_codex_config(),
             now=datetime.now(timezone.utc),
+            prompt_deadline=deadline if request.event is HookEvent.USER_PROMPT_SUBMIT else None,
         )
         _safe_emit(handle_event(request, context))
         return 0

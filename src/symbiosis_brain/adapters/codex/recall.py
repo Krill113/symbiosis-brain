@@ -91,6 +91,7 @@ def _memory_recall(
     session_id: str,
     prefix: str,
     ttl_seconds: int,
+    capture=None,
 ) -> list[dict[str, Any]]:
     # Legacy flags remain in the call surface while adapter.py is migrated, but
     # they no longer define a Codex-only authorization policy.
@@ -104,15 +105,25 @@ def _memory_recall(
     effective_scope = scope or "global"
 
     def invoke(seen: SeenStore | None) -> list[dict[str, Any]]:
-        return run_recall(
-            query=query,
-            scope=effective_scope,
-            config=config,
-            engine=runtime.engine,
-            seen=seen,
-            fts_mode=FTS_MODE_ALL_THEN_ANY,
-            log_ctx=None,
-        )
+        engine = runtime.engine
+        if capture is not None:
+            engine._prompt_query_capture = capture.vectors
+        try:
+            hits = run_recall(
+                query=query,
+                scope=effective_scope,
+                config=config,
+                engine=engine,
+                seen=seen,
+                fts_mode=FTS_MODE_ALL_THEN_ANY,
+                log_ctx=None,
+            )
+            if capture is not None:
+                capture.completed = True
+            return hits
+        finally:
+            if capture is not None:
+                del engine._prompt_query_capture
 
     try:
         if not config.recall_dedup_enabled or not session_id:
@@ -229,6 +240,7 @@ def prompt_recall(
     routes: Sequence[tool_routing.Route] | None = None,
     routing_environment: CodexRoutingEnvironment | None = None,
     vault: Path | None = None,
+    capture=None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Return prompt memory and route hints without persisting prompt text."""
 
@@ -242,6 +254,7 @@ def prompt_recall(
         session_id=session_id,
         prefix=PROMPT_SEEN_PREFIX,
         ttl_seconds=config.prompt_recall_dedup_ttl_seconds,
+        capture=capture,
     )
     matched: list[tool_routing.Route] = []
     if config.routing_enabled:

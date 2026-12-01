@@ -12,10 +12,13 @@ A memory for your coding agent that learns on the job. A markdown brain that liv
 
 ## Choose your client
 
-The published **0.7.1** release automatically installs the Claude Code
-integration and adds the OpenCode and Codex support described below. Install
-`symbiosis-brain==0.7.1` from PyPI for these adapters; older packages do not
-contain them.
+Claude Code, OpenCode, and Codex integrations are available in the PyPI
+package. OpenCode and Codex support requires version 0.7.1 or later.
+
+Starting with 0.7.4, Brain can remind the agent of relevant notes from other
+projects on eligible prompts, without replacing ordinary project memory.
+For example, a pattern from a previous project can suggest an extra check
+before a deployment. See the [cross-project recall setup](#cross-project-recall).
 
 All three integrations use the same vault format, MCP tools, project/global
 memory semantics and hybrid search. Client-specific instructions only bridge
@@ -201,12 +204,26 @@ flowchart TD
 
 **Hooks (7 events, all bash):**
 - `SessionStart` — scope resolution, server prewarm, MCP roster cache
-- `UserPromptSubmit` — hybrid recall + tool-route hints, injected as `[memory: N hits]` / `[route]`
+- `UserPromptSubmit` — hybrid recall and tool-route hints, injected as `[memory: N hits]` / `[route]`.
 - `PreToolUse` — pre-action recall before Edit / Write / Task / Agent / MultiEdit / NotebookEdit, route hints for a subagent's prompt, plus instant action-rule warnings on Bash / PowerShell commands
 - `PostToolUse` — records the context % at the moment memory was written, so the `Stop` delta-guard measures growth since the last save
 - `Stop` — context-threshold save reminder (default zones 25 / 35 / 45%)
 - `PreCompact` — blocks compaction once for a last-chance save
 - `SessionEnd` — vault git sync
+
+### Cross-project recall
+
+To enable the external layer, set `SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT` to
+the absolute path of your fully authorized vault before launching Claude Code,
+Codex or OpenCode. Set it in the trusted launcher environment, not in the
+project's configuration. Do not grant access if you have authorized only part
+of the vault.
+
+On eligible project prompts Brain can append up to two paths and summaries
+under `[external memory — verify before use]`. Ordinary recall still runs
+without the grant or if the external search times out. Set
+`SYMBIOSIS_BRAIN_CROSS_PROJECT=0` in the same environment to disable just the
+external layer.
 
 **Every search is logged locally.** Every hit list the memory produces — from the MCP tools and from
 the hooks alike — goes into a pair of tables inside your own `<vault>/.index/brain.db`, together

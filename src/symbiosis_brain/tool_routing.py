@@ -64,45 +64,52 @@ def _compile_flags(flags: str) -> int:
     return out
 
 
-def _note_route_problem(problems: list | None, route_id: str, reason: str) -> None:
-    """Append a drop reason when the caller asked for them. Fail-open."""
-    if problems is None:
-        return
-    try:
-        problems.append({"id": str(route_id), "reason": reason})
-    except Exception:
-        pass  # a diagnostics list is never worth breaking routing for
+def _note_route_problem(problems: list | None, source: str, entry: int, reason: str) -> None:
+    """Locate rejected input without exposing its contents."""
+    _debug_log(f"tool_routing: {source} entry {entry}: {reason}")
+    if problems is not None:
+        problems.append({"source": source, "entry": entry, "reason": reason})
 
 
-def _compile_route(raw: dict[str, Any], *, problems: list | None = None) -> Optional[Route]:
-    """Compile one raw catalog entry into a Route, or None.
+def _compile_route(raw: dict[str, Any], *, problems: list | None = None,
+                   source: str = "catalog", entry: int = 1) -> Optional[Route]:
+    def problem(reason: str) -> None:
+        _note_route_problem(problems, source, entry, reason)
 
-    `problems` (I-31): when a list is passed, every drop appends
-    {"id", "reason"} to it. The reason is only knowable HERE — load_routes sees
-    a bare None and cannot reconstruct why (§8.1: that is how the whole prompt
-    side of route `sdd-build-status` disappeared with no trace outside a temp
-    file). The existing _debug_log line stays.
-    """
     rid = raw.get("id")
-    if not rid or not isinstance(rid, str):
-        _note_route_problem(problems, "<missing-id>", "no id")
+    if not isinstance(rid, str) or not rid.strip():
+        problem("invalid_id")
+        return None
+    try:
+        priority = int(raw.get("priority", 50))
+    except (ValueError, TypeError, OverflowError):
+        problem("invalid_priority")
+        return None
+    triggers = raw.get("triggers")
+    chain = raw.get("chain")
+    if (triggers is not None and not isinstance(triggers, list)
+            or chain is not None and not isinstance(chain, list)
+            or raw.get("when") is not None and not isinstance(raw["when"], str)
+            or raw.get("expected_tool") is not None and not isinstance(raw["expected_tool"], str)):
+        problem("invalid_fields")
         return None
     pats: list[re.Pattern] = []
     for t in raw.get("triggers") or []:
         try:
             pats.append(re.compile(t["re"], _compile_flags(t.get("flags", ""))))
-        except (re.error, KeyError, TypeError) as e:
+        except (re.error, KeyError, TypeError, AttributeError, ValueError, OverflowError, RecursionError):
             # Fail-open: a single bad regex skips THIS route only, others work.
-            _debug_log(f"tool_routing: bad regex in route {rid!r}: {e}")
-            _note_route_problem(problems, rid, f"bad regex: {e}")
+            problem("bad_regex")
             return None
     cmd_triggers = raw.get("command_triggers")
-    if not isinstance(cmd_triggers, dict):
-        cmd_triggers = {}
+    if cmd_triggers is not None and not isinstance(cmd_triggers, dict):
+        problem("invalid_fields")
+        return None
+    cmd_triggers = cmd_triggers or {}
     # A route is valid with EITHER prompt triggers OR command_triggers (Stage-1
     # action-recall routes carry only the latter — see Route.command_triggers).
     if not pats and not cmd_triggers:
-        _note_route_problem(problems, rid, "no triggers and no command_triggers")
+        problem("missing_triggers")
         return None
     cls = raw.get("class", "augment")
     if cls not in ("augment", "supersede", "action"):
@@ -112,7 +119,7 @@ def _compile_route(raw: dict[str, Any], *, problems: list | None = None) -> Opti
         cls=cls,
         triggers=pats,
         hint=str(raw.get("hint", "")),
-        priority=int(raw.get("priority", 50)),
+        priority=priority,
         when=raw.get("when") or None,
         expected_tool=raw.get("expected_tool") or None,
         observable=bool(raw.get("observable", False)),
@@ -122,12 +129,28 @@ def _compile_route(raw: dict[str, Any], *, problems: list | None = None) -> Opti
     )
 
 
-def _read_json(path: Path) -> Any:
+def _read_json(path: Path, *, role: str, problems: list | None = None,
+               optional: bool = False) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, ValueError) as e:
-        _debug_log(f"tool_routing: read failed {path.name}: {e}")
-        return None
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        if optional:
+            return None
+        reason = "unreadable"
+    except OSError:
+        reason = "unreadable"
+    except UnicodeDecodeError:
+        reason = "bad_encoding"
+    except (ValueError, RecursionError):
+        reason = "invalid_json"
+    else:
+        if isinstance(data, list) or (isinstance(data, dict) and isinstance(data.get("routes"), list)):
+            return data
+        reason = "invalid_shape"
+    _debug_log(f"tool_routing: {role} catalog: {reason}")
+    if problems is not None:
+        problems.append({"source": role, "reason": reason})
+    return None
 
 
 def _as_route_list(data: Any) -> list:
@@ -141,56 +164,67 @@ def _as_route_list(data: Any) -> list:
     return []
 
 
-def _merge_raw(default: Any, local: Any) -> list[dict]:
-    """Merge default ∪ local by ``id`` preserving catalog order.
+# Raw entries retain the source and one-based index of the last contributing
+# entry, for diagnostics after a shallow override.
+_RawEntry = tuple[dict, str, int]
 
-    Local override semantics: new id → add; ``{"id":X,"disabled":true}`` → drop;
-    existing id + fields → shallow-update."""
-    by_id: dict[str, dict] = {}
-    order: list[str] = []
-    for r in _as_route_list(default):
-        if isinstance(r, dict) and r.get("id"):
-            by_id[r["id"]] = dict(r)
-            order.append(r["id"])
-    for r in _as_route_list(local):
-        if not isinstance(r, dict):
-            continue
-        rid = r.get("id")
-        if not rid:
-            continue
-        if r.get("disabled") is True:
-            by_id.pop(rid, None)
-            continue
-        if rid in by_id:
-            by_id[rid].update(r)
-        else:
-            by_id[rid] = dict(r)
-            order.append(rid)
-    return [by_id[i] for i in order if i in by_id]
+
+def _merge_raw(default: Any, local: Any, *, problems: list | None = None) -> list[_RawEntry]:
+    """Merge default/local by ID in insertion order; local can disable a route."""
+    by_id: dict[str, _RawEntry] = {}
+    for source, data in (("default", default), ("local", local)):
+        for entry, raw in enumerate(_as_route_list(data), 1):
+            if not isinstance(raw, dict):
+                _note_route_problem(problems, source, entry, "invalid_entry")
+                continue
+            rid = raw.get("id")
+            if not isinstance(rid, str) or not rid.strip():
+                _note_route_problem(problems, source, entry, "invalid_id")
+                continue
+            if source == "local" and raw.get("disabled") is True:
+                by_id.pop(rid, None)
+                continue
+            if "priority" in raw:
+                try:
+                    int(raw["priority"])
+                except (ValueError, TypeError, OverflowError):
+                    _note_route_problem(problems, source, entry, "invalid_priority")
+                    continue
+            if source == "local" and rid in by_id:
+                candidate = by_id[rid][0] | raw
+                if _compile_route(candidate, problems=problems, source=source, entry=entry) is None:
+                    continue
+            else:
+                candidate = raw
+            by_id[rid] = (candidate, source, entry)
+    return list(by_id.values())
+
+
+def _load_merged_raw(vault: Optional[Path], default_path: Path,
+                     *, problems: list | None = None) -> list[_RawEntry]:
+    default = _read_json(default_path, role="default", problems=problems)
+    local = None if vault is None else _read_json(
+        Path(vault) / _LOCAL_BASENAME, role="local", problems=problems, optional=True,
+    )
+    return _merge_raw(default, local, problems=problems)
 
 
 def load_routes(
     vault: Optional[Path] = None, default_path: Path = _DEFAULT_JSON,
     *, problems: list | None = None,
 ) -> list[Route]:
-    default = _read_json(default_path)
-    if not _as_route_list(default):
-        _debug_log("tool_routing: default catalog missing/empty — routing silent")
-        default = []
-    local = None
-    if vault is not None:
-        lp = Path(vault) / _LOCAL_BASENAME
-        if lp.exists():
-            local = _read_json(lp)
+    return _compile_routes(_load_merged_raw(vault, default_path, problems=problems), problems=problems)
+
+
+def _compile_routes(merged: list[_RawEntry], *, problems: list | None) -> list[Route]:
     routes: list[Route] = []
-    for raw in _merge_raw(default, local):
-        r = _compile_route(raw, problems=problems)
+    for raw, source, entry in merged:
+        r = _compile_route(raw, problems=problems, source=source, entry=entry)
         if r is None:
             continue
         if r.observable and r.expected_tool and r.expected_tool not in _OBSERVABLE_TOOLS:
             _debug_log(
-                f"tool_routing: {r.id!r} observable but expected_tool "
-                f"{r.expected_tool!r} not in matcher set"
+                f"tool_routing: {source} entry {entry}: observable_tool_not_in_matcher"
             )
         routes.append(r)
     return routes

@@ -781,8 +781,7 @@ BROKEN_PROMPT_ROUTE = {
 def test_compile_route_reports_bad_regex_reason():
     problems: list = []
     assert tr._compile_route(BROKEN_PROMPT_ROUTE, problems=problems) is None
-    assert [p["id"] for p in problems] == ["broken-prompt-route"]
-    assert "bad regex" in problems[0]["reason"]
+    assert problems == [{"source": "catalog", "entry": 1, "reason": "bad_regex"}]
 
 
 def test_compile_route_reports_missing_id():
@@ -791,14 +790,13 @@ def test_compile_route_reports_missing_id():
     публична внутри пакета и вызывается не только из load_routes."""
     problems: list = []
     assert tr._compile_route({"class": "augment"}, problems=problems) is None
-    assert problems == [{"id": "<missing-id>", "reason": "no id"}]
+    assert problems == [{"source": "catalog", "entry": 1, "reason": "invalid_id"}]
 
 
 def test_compile_route_reports_empty_route():
     problems: list = []
     assert tr._compile_route({"id": "empty-route", "hint": "x"}, problems=problems) is None
-    assert problems[0]["id"] == "empty-route"
-    assert problems[0]["reason"] == "no triggers and no command_triggers"
+    assert problems == [{"source": "catalog", "entry": 1, "reason": "missing_triggers"}]
 
 
 def test_load_routes_collects_problems(tmp_path):
@@ -806,7 +804,7 @@ def test_load_routes_collects_problems(tmp_path):
     problems: list = []
     routes = tr.load_routes(vault=tmp_path, problems=problems)
     assert all(r.id != "broken-prompt-route" for r in routes)
-    assert [p["id"] for p in problems] == ["broken-prompt-route"]
+    assert problems == [{"source": "local", "entry": 1, "reason": "bad_regex"}]
 
 
 def test_load_routes_without_problems_arg_is_unchanged(tmp_path):
@@ -821,8 +819,7 @@ def test_meta_carries_prompt_route_warnings(tmp_path):
     meta = json.loads(
         (tmp_path / ".index" / "action-rules.meta.json").read_text(encoding="utf-8")
     )
-    assert [w["id"] for w in meta["prompt_route_warnings"]] == ["broken-prompt-route"]
-    assert "bad regex" in meta["prompt_route_warnings"][0]["reason"]
+    assert meta["prompt_route_warnings"] == [{"source": "local", "entry": 2, "reason": "bad_regex"}]
     # сломанный промптовый роут не влияет на action-половину
     assert meta["rules_total"] == 1
     assert meta["rules_compiled"] == 1
@@ -837,3 +834,102 @@ def test_meta_prompt_route_warnings_empty_on_a_healthy_catalog(tmp_path):
         (tmp_path / ".index" / "action-rules.meta.json").read_text(encoding="utf-8")
     )
     assert meta["prompt_route_warnings"] == []
+
+
+
+def test_action_catalog_bom_and_load_warnings(tmp_path):
+    local = tmp_path / 'tool-routing.local.json'
+    rule = dict(VALID_RULE, id='synthetic-bom-action')
+    local.write_text(json.dumps([rule]), encoding='utf-8-sig')
+    tsv = ar.compile_action_rules(tmp_path)
+    assert 'synthetic-bom-action' in tsv.read_text(encoding='utf-8')
+    raw = b'{private_canary'
+    local.write_bytes(raw)
+    ar.compile_action_rules(tmp_path)
+    meta = (tmp_path / '.index' / 'action-rules.meta.json').read_text(encoding='utf-8')
+    assert json.loads(meta)['prompt_route_warnings'] == [{'source': 'local', 'reason': 'invalid_json'}]
+    assert 'private_canary' not in meta and local.read_bytes() == raw
+
+
+
+def test_malformed_entries_preserve_other_routes(tmp_path, monkeypatch):
+    default = tmp_path / 'default.json'
+    local = tmp_path / 'tool-routing.local.json'
+    monkeypatch.setattr(tr, '_DEFAULT_JSON', default)
+    prompt = dict(id='synthetic-prompt', triggers=[{'re': '^anchor$'}])
+    action = dict(VALID_RULE, id='synthetic-action')
+    for source in ('default', 'local'):
+        for bad, reason in [({'id': ['private_canary']}, 'invalid_id'),
+                            (dict(prompt, id='bad-priority', priority='private_canary'), 'invalid_priority')]:
+            for role, file in [('default', default), ('local', local)]:
+                entries = [bad, dict(prompt, id=f'sibling-{role}')] if role == source else [prompt, action]
+                file.write_text(json.dumps(entries), encoding='utf-8')
+            problems = []
+            routes = tr.load_routes(tmp_path, default, problems=problems)
+            assert {r.id for r in tr.match_routes('anchor', routes)} == {'synthetic-prompt', f'sibling-{source}'}
+            assert problems == [{'source': source, 'entry': 1, 'reason': reason}]
+            assert 'synthetic-action' in ar.compile_action_rules(tmp_path).read_text(encoding='utf-8')
+            meta = (tmp_path / '.index/action-rules.meta.json').read_text(encoding='utf-8')
+            assert json.loads(meta)['prompt_route_warnings'] == problems
+
+
+def test_entry_diagnostics_redact_private_catalog_data(tmp_path, monkeypatch):
+    default = tmp_path / 'default.json'
+    default.write_text('[]', encoding='utf-8')
+    monkeypatch.setattr(tr, '_DEFAULT_JSON', default)
+    messages = []
+    monkeypatch.setattr(tr, '_debug_log', messages.append)
+    monkeypatch.setattr(ar, '_debug_log', messages.append)
+    sentinel = 'private_canary_7'
+    bad = dict(VALID_RULE, id=f'/synthetic/{sentinel}/note.md', triggers=[{'re': '['}])
+    _write_local(tmp_path, [bad, dict(VALID_RULE, id='good-sibling')])
+    assert 'good-sibling' in ar.compile_action_rules(tmp_path).read_text(encoding='utf-8')
+    meta = (tmp_path / '.index/action-rules.meta.json').read_text(encoding='utf-8')
+    assert sentinel not in meta and all(sentinel not in msg for msg in messages)
+    assert json.loads(meta)['prompt_route_warnings'] == [{'source': 'local', 'entry': 1, 'reason': 'bad_regex'}]
+    assert any('bad_regex' in msg and 'local' in msg for msg in messages)
+
+
+def test_bad_same_id_override_preserves_default(tmp_path, monkeypatch):
+    default = tmp_path / "default.json"
+    monkeypatch.setattr(tr, "_DEFAULT_JSON", default)
+    base = dict(VALID_RULE, id="base", triggers=[{"re": "^anchor$"}], hint="Original")
+    default.write_text(json.dumps([base]), encoding="utf-8")
+    for override, hint, reason in [
+        ({"triggers": {"bad": True}}, "Original", "invalid_fields"),
+        ({"triggers": [{"re": "["}]}, "Original", "bad_regex"),
+        ({"hint": "Changed"}, "Changed", None),
+        ({"disabled": True}, None, None),
+    ]:
+        _write_local(tmp_path, [dict(override, id="base")])
+        problems = []
+        routes = tr.load_routes(tmp_path, default, problems=problems)
+        assert [r.hint for r in tr.match_routes("anchor", routes)] == ([] if hint is None else [hint])
+        assert problems == ([] if reason is None else [{"source": "local", "entry": 1, "reason": reason}])
+        tsv = ar.compile_action_rules(tmp_path).read_text(encoding="utf-8")
+        assert ("base" in tsv) == (hint is not None)
+        if hint is not None:
+            assert hint in tsv
+
+
+def test_action_temp_creation_failure_is_redacted(tmp_path, monkeypatch):
+    import tempfile
+    base = tmp_path / "default.json"
+    base.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(tr, "_DEFAULT_JSON", base)
+    _write_local(tmp_path, [dict(VALID_RULE, id="fails"), dict(VALID_RULE, id="survives")])
+    original = tempfile.mkstemp
+    calls = []
+    messages = []
+    monkeypatch.setattr(ar, "_debug_log", messages.append)
+    def mkstemp(*args, **kwargs):
+        if kwargs.get("suffix") == ".re" and not calls:
+            calls.append(True)
+            raise OSError("synthetic /private/REDACT_CANARY_87/route.re")
+        return original(*args, **kwargs)
+    monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+    assert "survives" in ar.compile_action_rules(tmp_path).read_text(encoding="utf-8")
+    assert calls == [True]
+    meta = (tmp_path / ".index/action-rules.meta.json").read_text(encoding="utf-8")
+    assert "REDACT_CANARY_87" not in (meta + "".join(messages))
+    assert json.loads(meta)["skipped"] == [{"id": "fails", "reason": "unexpected_action_compile_error"}]

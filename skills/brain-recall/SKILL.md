@@ -65,6 +65,8 @@ Call `brain_search` with extracted keywords. If a project scope is known, pass i
 **If >10 results returned:**
 - Narrow the query with more specific keywords. Don't load everything.
 
+For `READ_TOO_LARGE`, use `view=outline` to choose relevant headings, then `view=section` to read only those sections. Pass `next_position` unchanged if more of a section is needed. An oversized result is not a missing note.
+
 ### Step 4: Integrate into response
 
 Weave relevant context naturally into your response or work approach.

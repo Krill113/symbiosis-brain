@@ -1094,7 +1094,15 @@ class SearchEngine:
         self._check_model_drift()
         if not self._vec_enabled:
             return []
-        q_blob = np.array(_embed_query(query, self.model_name), dtype=np.float32).tobytes()
+        captured = getattr(self, '_public_prompt_capture', None)
+        if captured is None:
+            q_blob = np.array(_embed_query(query, self.model_name), dtype=np.float32).tobytes()
+        else:
+            q_blob, model = captured
+            if self.storage.get_schema_version('embedding_model') != model:
+                return []
+        if (capture := getattr(self, '_prompt_query_capture', None)) is not None:
+            capture.append((q_blob, self.model_name))
         try:
             corpus = self.storage._conn.execute(
                 "SELECT COUNT(*) FROM notes_vec"

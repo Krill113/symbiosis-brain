@@ -152,6 +152,7 @@ class ContextResult:
     diagnostics: list[str] = field(default_factory=list)
     resources: BridgeResources | None = None
     action_descriptors: list[dict[str, Any]] | None = None
+    suffix: str = ""
 
     def to_wire(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -165,6 +166,8 @@ class ContextResult:
             out["resources"] = self.resources.to_wire()
         if self.action_descriptors is not None:
             out["actionDescriptors"] = self.action_descriptors
+        if self.suffix:
+            out["suffix"] = self.suffix
         return out
 
 

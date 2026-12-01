@@ -60,7 +60,7 @@ def _taxonomy_marks_broad(vault: Path, scope: str) -> bool:
     return False
 
 
-def resolve_project(cwd: Path, vault: Path, boundary: Path | None) -> ScopeContext:
+def resolve_project(cwd: Path, vault: Path, boundary: Path | None, *, require_confirmed_marker: bool = False) -> ScopeContext:
     """Resolve only within a caller-supplied project/worktree boundary.
 
     Without a known boundary the adapter deliberately returns global-only and
@@ -78,6 +78,8 @@ def resolve_project(cwd: Path, vault: Path, boundary: Path | None) -> ScopeConte
     while True:
         marker = parse_marker(cursor / "CLAUDE.md")
         if marker is not None:
+            if require_confirmed_marker and marker.status == "draft":
+                return ScopeContext(None, None, global_only=True)
             if marker.version != 1:
                 return ScopeContext(None, None, global_only=True, diagnostics=("unsupported-scope-marker-version",))
             scope = marker.scope
@@ -91,6 +93,8 @@ def resolve_project(cwd: Path, vault: Path, boundary: Path | None) -> ScopeConte
             break
         cursor = cursor.parent
         depth += 1
+    if require_confirmed_marker:
+        return ScopeContext(None, None, global_only=True)
     fallback = normalize_scope(Path(cwd).name)
     if not fallback or not _SCOPE_RE.fullmatch(fallback):
         return ScopeContext(None, None, global_only=True, diagnostics=("invalid-project-folder",))

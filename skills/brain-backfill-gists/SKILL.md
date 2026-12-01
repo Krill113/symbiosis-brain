@@ -72,6 +72,7 @@ Each dispatched worker or sequential bucket:
 1. Receives the list of paths in its scope.
 2. For each path:
    - Read the note with `brain_read`.
+   - If it returns `READ_TOO_LARGE`, use `view=outline` and then `view=section` for the material needed to write the gist. If the outline is empty or unhelpful, or the title, type, or needed context is in the frontmatter or preamble, use `view=raw` starting at the first bounded page; follow `next_position` only as needed. Do not treat the note as missing or guess if its content is insufficient.
    - Look at title + body. Determine note type (decision/pattern/mistake/etc.) from frontmatter.
    - Generate a 1-line gist (≤80 chars) using the type-template from `brain-save` skill Step 4.5:
      - `project` — what is it, what's distinctive

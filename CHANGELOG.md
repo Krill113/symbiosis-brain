@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.4] — 2026-12-01
+
+### Added
+- Claude Code, Codex and OpenCode can surface up to two hints from other projects on eligible project prompts. The external block is separate from ordinary memory and requires an explicit grant for the entire vault. A timeout does not suppress ordinary recall.
+- Note reads can use bounded outlines, sections and raw pages. Revision checks guard note mutations against overwriting concurrent changes.
+
+### Changed
+- Routing reports invalid or unavailable rules instead of silently treating them as empty.
+- `brain-save` records the reason behind a decision when the owner supplied it.
+
 ## [0.7.3] — 2026-11-01
 
 ### Added

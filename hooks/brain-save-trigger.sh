@@ -203,12 +203,53 @@ if [ "$MODE" = "prompt-check" ]; then
     fi
     SB_T0=${EPOCHREALTIME/[.,]/}
     [ -n "$SB_T0" ] || SB_T0="$(date +%s)000000"
-    BLOCKS=$(printf '%s' "$INPUT" | timeout "$SB_TIMEOUT" "${SB_PY_CMD[@]}" -m symbiosis_brain search-gist \
-      --vault "$VAULT" --prompt-from-stdin --hook-blocks "${SCOPE_ARG[@]}" \
-      --limit "$RECALL_TOP_K" --session-id "$SESSION_ID" \
-      --routing-mode "$ROUTING_MODE" --monotonic-turn "$ROUTE_TURN" \
-      --hook-started-at "$SB_T0" 2>>"$DEBUG_LOG")
+    CROSS_ARG=()
+    if [ "${SYMBIOSIS_BRAIN_CROSS_PROJECT:-}" != 0 ] && [ "$SCOPE_SRC" = cwd ] && [ -n "$SCOPE" ] && [ "$SCOPE" != global ]; then
+      CROSS_ARG=(--cross-project-budget "$SB_TIMEOUT")
+    fi
+    BLOCKS=$(
+      printf '%s' "$INPUT" | timeout "$SB_TIMEOUT" "${SB_PY_CMD[@]}" -m symbiosis_brain search-gist \
+        --vault "$VAULT" --prompt-from-stdin --hook-blocks "${SCOPE_ARG[@]}" \
+        --limit "$RECALL_TOP_K" --session-id "$SESSION_ID" \
+        --routing-mode "$ROUTING_MODE" --monotonic-turn "$ROUTE_TURN" \
+        --hook-started-at "$SB_T0" "${CROSS_ARG[@]}" 2>>"$DEBUG_LOG"
+      STATUS=$?
+      if [ "${#CROSS_ARG[@]}" -ne 0 ]; then printf '\036'; fi
+      exit "$STATUS"
+    )
     EXIT=$?
+    EXTERNAL_BLOCK=""
+    if [ "${#CROSS_ARG[@]}" -ne 0 ]; then
+      BLOCKS=${BLOCKS%$'\036'}
+      MARKER=$'\nB:cross-project-baseline\n'
+      if [[ "$BLOCKS" != *"$MARKER"* ]]; then MARKER=$'\nB:cross-project-baseline\r\n'; fi
+      if [[ "$BLOCKS" == *"$MARKER"* ]]; then
+        BASE_FRAME=${BLOCKS%%"$MARKER"*}
+        TAIL_FRAME=${BLOCKS#*"$MARKER"}
+        FRAME_OK=1; FRAME_FIRST=1
+        while IFS= read -r FRAME_LINE; do
+          FRAME_LINE=${FRAME_LINE%$'\r'}
+          if [ "$FRAME_FIRST" = 1 ]; then
+            case "$FRAME_LINE" in S0|S1) ;; *) FRAME_OK=0 ;; esac
+            FRAME_FIRST=0
+          else
+            case "$FRAME_LINE" in M*|R*) ;; *) FRAME_OK=0 ;; esac
+          fi
+        done <<< "$BASE_FRAME"
+        if [ "$FRAME_OK" = 1 ]; then
+          TAIL_FRAME=${TAIL_FRAME//$'\r'/}
+          if [ "$EXIT" = 0 ] && [[ "$TAIL_FRAME" == $'X[external memory — verify before use]\n'*$'\nZ:cross-project-complete\n' ]]; then
+            TAIL_FRAME=${TAIL_FRAME%$'\nZ:cross-project-complete\n'}
+            while IFS= read -r FRAME_LINE; do
+              case "$FRAME_LINE" in X*) EXTERNAL_BLOCK+="${FRAME_LINE#X}"$'\n' ;; *) EXTERNAL_BLOCK=""; break ;; esac
+            done <<< "$TAIL_FRAME"
+            EXTERNAL_BLOCK=${EXTERNAL_BLOCK%$'\n'}
+          fi
+          BLOCKS=$BASE_FRAME; EXIT=0
+        fi
+      fi
+      while [[ "$BLOCKS" == *$'\n' ]]; do BLOCKS=${BLOCKS%$'\n'}; done
+    fi
     HITS=""; ROUTE_HINTS=""
     if [ "$EXIT" -ne 0 ] || [ -z "$BLOCKS" ]; then
       printf '[%s] search-gist EXIT=%s VAULT=%s SCOPE=%s SRC=%s\n' \
@@ -333,6 +374,10 @@ $PENDING_BLOCK"
     else COMBINED="$PENDING_BLOCK"; fi
   fi
 
+  if [ -n "${EXTERNAL_BLOCK:-}" ]; then
+    if [ -n "$COMBINED" ]; then COMBINED+=$'\n\n'; fi
+    COMBINED+="$EXTERNAL_BLOCK"
+  fi
   if [ -n "$COMBINED" ]; then
     echo "<system-reminder>"
     echo "$COMBINED"

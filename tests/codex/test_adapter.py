@@ -1001,3 +1001,29 @@ def test_diagnostics_are_allowlisted_and_never_include_private_values(
     assert "scope_source=basename" in text
     assert "error_class=ValueError" in text
     assert "error_code=internal_error" in text
+
+
+
+@pytest.mark.parametrize('encoding', ['utf-8', 'utf-8-sig'])
+def test_prompt_ingress_delivers_bom_route(tmp_path, monkeypatch, encoding):
+    project = tmp_path / 'project'
+    project.mkdir()
+    home = tmp_path / 'codex'
+    home.mkdir()
+    monkeypatch.setenv('CODEX_HOME', str(home))
+    monkeypatch.setattr(adapter_module, 'resolve_scope', lambda *a, **kw: _trusted_resolution(project))
+    # Route-only fallback: no embedding or database access, but real catalog
+    # loading, Codex route gating, matching and UserPromptSubmit formatting.
+    monkeypatch.setattr(adapter_module, 'open_recall_runtime', lambda _: nullcontext(None))
+    context = _context(tmp_path, project=project)
+    context.config.recall.routing_enabled = True
+    context.vault.mkdir()
+    route = dict(id='synthetic-russian', triggers=[{'re': 'проверь маршрут'}], hint='Synthetic route hint.')
+    gated = dict(route, id='synthetic-gated', when='scope:other', hint='Do not render gated route.')
+    (context.vault / 'tool-routing.local.json').write_text(json.dumps([route, gated], ensure_ascii=False), encoding=encoding)
+    for prompt, count in [('проверь маршрут для карточки', 1), ('другой запрос для карточки', 0)]:
+        result = handle_event(_request(HookEvent.USER_PROMPT_SUBMIT, cwd=project,
+                                       payload={'prompt': prompt}), context)
+        rendered = result['hookSpecificOutput'].get('additionalContext', '')
+        assert rendered.count('Synthetic route hint.') == count
+        assert 'Do not render gated route.' not in rendered

@@ -206,6 +206,45 @@ def _emit_hook_blocks(memory_hits: list, route_hints: list) -> None:
                 print(tag + line)
 
 
+def _emit_cross_project_blocks(memory, routes, capture, vault, scope, query, excluded, outer, cwd):
+    from contextlib import redirect_stdout
+    from io import StringIO
+    import re
+    import threading
+    import time
+
+    from symbiosis_brain.cross_project import OPTIONAL_SECONDS, RESERVE_SECONDS, WATCHDOG_SECONDS
+
+    if not capture.completed or outer-time.monotonic()<RESERVE_SECONDS:
+        _emit_hook_blocks(memory,routes)
+        return
+    frame=StringIO()
+    with redirect_stdout(frame):
+        _emit_hook_blocks(memory,routes)
+    text=frame.getvalue()
+    if not re.fullmatch(r'S[01]\n(?:[MR][^\n\r\x00]*\n)*',text):
+        sys.stdout.write(text)
+        return
+    # The shell can publish this completed frame even on optional failure.
+    print(text+'B:cross-project-baseline',flush=True)
+    cutoff=min(time.monotonic()+OPTIONAL_SECONDS,outer-(RESERVE_SECONDS-OPTIONAL_SECONDS))
+    watchdog=threading.Timer(WATCHDOG_SECONDS,os._exit,args=(73,))
+    watchdog.daemon=True
+    watchdog.start()
+    try:
+        from symbiosis_brain.cross_project import hints, scope_matches
+        if not scope_matches(cwd,scope):
+            return
+        suffix=hints(vault,scope,query,capture,text,excluded,cutoff)
+        if suffix and time.monotonic()<cutoff:
+            print('\n'.join('X'+line for line in suffix.splitlines())+'\nZ:cross-project-complete',flush=True)
+    except Exception as exc:
+        print(f'[brain] optional external recall omitted ({type(exc).__name__})',file=sys.stderr)
+    finally:
+        watchdog.cancel()
+        watchdog.join()
+
+
 def _run_search_gist(argv: list[str]):
     import argparse
     import json
@@ -234,6 +273,7 @@ def _run_search_gist(argv: list[str]):
     parser.add_argument("--prompt-from-stdin", action="store_true")
     parser.add_argument("--envelope", action="store_true")
     parser.add_argument("--hook-blocks", action="store_true")
+    parser.add_argument("--cross-project-budget", choices=("12", "30"))
     parser.add_argument("--scope", default=None)
     parser.add_argument("--limit", type=int, default=5)
     parser.add_argument("--skip-memory", action="store_true")
@@ -298,6 +338,23 @@ def _run_search_gist(argv: list[str]):
     # None means the module itself would not import, and the memory fold then
     # falls back to the raw legacy search.
     cfg = _load_pre_action_config()
+    capture = None
+    outer = None
+    if (args.cross_project_budget and args.hook_blocks and args.prompt_from_stdin
+            and cfg is not None and not args.skip_memory and args.scope and args.scope!='global'
+            and started_at is not None and os.environ.get('SYMBIOSIS_BRAIN_CROSS_PROJECT')!='0'):
+        try:
+            import time
+            from symbiosis_brain.cross_project import Capture, RESERVE_SECONDS
+            from symbiosis_brain.retrieval_log import SERVICE_QUERY_PREFIXES
+            elapsed=time.time()-started_at
+            remaining=int(args.cross_project_budget)-elapsed
+            if (0<=elapsed and remaining>RESERVE_SECONDS and not prompt.lstrip().startswith(SERVICE_QUERY_PREFIXES)
+                    and not any(payload.get(key) is not None for key in ('agent_id','agent_type','source'))):
+                capture=Capture()
+                outer=time.monotonic()+remaining
+        except Exception:
+            pass  # Optional qualification must never suppress ordinary recall.
 
     # Legacy bare-list path: keep the exact old behavior, including the early
     # "[]" return for a missing vault. Routing is NOT run here (the deployed
@@ -361,6 +418,7 @@ def _run_search_gist(argv: list[str]):
         else:
             memory_hits = _prompt_recall_hits(
                 vault_path, prompt, args.scope, args.limit, args.session_id, cfg,
+                capture=capture,
                 log_ctx=_hook_log_ctx(
                     "hook_prompt", vault_path, cfg,
                     session_id=args.session_id,
@@ -370,7 +428,11 @@ def _run_search_gist(argv: list[str]):
             )
 
     if args.hook_blocks:
-        _emit_hook_blocks(memory_hits, route_hint_list)
+        if capture is not None:
+            _emit_cross_project_blocks(memory_hits,route_hint_list,capture,vault_path,args.scope,
+                                       prompt,cfg.excluded_note_types,outer,payload.get('cwd'))
+        else:
+            _emit_hook_blocks(memory_hits, route_hint_list)
     else:
         _emit_json({"memory_hits": memory_hits, "route_hints": route_hint_list})
     return 0
@@ -434,7 +496,7 @@ def _gist_search(vault_path, query, scope, limit, *, log_ctx=None) -> list:
 
 
 def _prompt_recall_hits(vault_path, prompt, scope, limit, session_id, cfg, *,
-                        log_ctx=None) -> list:
+                        log_ctx=None, capture=None) -> list:
     """Envelope-path prompt recall: the SAME pipeline PreToolUse runs.
 
     Buys three things the raw `_gist_search` never had on the UserPromptSubmit
@@ -484,6 +546,8 @@ def _prompt_recall_hits(vault_path, prompt, scope, limit, session_id, cfg, *,
             seen = None  # dedup is best-effort, never a reason to drop recall
 
     try:
+        if capture is not None:
+            engine._prompt_query_capture=capture.vectors
         hits = run_recall(
             query=prompt,
             scope=scope,
@@ -498,7 +562,10 @@ def _prompt_recall_hits(vault_path, prompt, scope, limit, session_id, cfg, *,
         )
     except Exception:
         return []
-    return _shape_hits(hits)
+    shaped=_shape_hits(hits)
+    if capture is not None:
+        capture.completed=True
+    return shaped
 
 
 def _run_prewarm(argv: list[str]) -> int:

@@ -66,7 +66,9 @@ the last step, not a step in the middle.
        `written_by: claude-code/<ver> <model> <date>` and the model is **not** `unknown` (if it is,
        the bridge is not working); the response carries `[counter]`, and `[dedup]` only if a similar
        note genuinely exists.
-7. [ ] Rewrite that note through `brain_write` **without** a `tags` argument → the old `tags`,
+7. [ ] On an endpoint advertising `mode=replace` and `expected_revision`, rewrite that note
+       through `brain_write` with `mode=replace` and the SHA-256 of its exact current bytes
+       (refresh the revision before each subsequent rewrite). Omit `tags` → the old `tags`,
        `scope`, `type` and every third-party key (`umbrella`, `aliases`, …) are still there.
 8. [ ] Rewrite it again **with an explicit `tags: []`** → the `tags` key is gone from the
        frontmatter and nothing else moved.

@@ -63,6 +63,8 @@ export interface ContextResult {
   diagnostics: string[];
   resources?: BridgeResources;
   actionDescriptors?: ActionDescriptor[];
+  more?: true;
+  suffix?: string;
 }
 
 export type WorkerFrame = WorkerHello | ContextResult;
@@ -194,6 +196,13 @@ function parseResult(value: Record<string, unknown>, expectedOperation?: Operati
       ...(item.capabilityRevision === undefined ? {} : { capabilityRevision: integer(item.capabilityRevision, 'capability-revision') }),
     };
   });
+  const { more, suffix } = value;
+  if ((more !== undefined || suffix !== undefined) && (expectedOperation !== undefined && expectedOperation !== 'recall'
+    || value.status !== 'ok' || value.resources !== undefined || value.actionDescriptors !== undefined
+    || (more !== undefined && (more !== true || suffix !== undefined))
+    || (suffix !== undefined && (blocks.length !== 0 || typeof suffix !== 'string' || !suffix.trim() || Buffer.byteLength(suffix) > 800)))) {
+    throw new ProtocolError('invalid-recall-suffix');
+  }
   let resources: BridgeResources | undefined;
   if (expectedOperation === 'resources' && value.status === 'ok' && !('resources' in value)) throw new ProtocolError('missing-resources');
   if (value.resources !== undefined) {
@@ -232,6 +241,8 @@ function parseResult(value: Record<string, unknown>, expectedOperation?: Operati
     capabilityRevision: integer(value.capabilityRevision, 'capability-revision'),
     status: value.status, scope: value.scope as string | null, blocks,
     diagnostics: value.diagnostics as string[],
+    ...(more === true ? { more: true as const } : {}),
+    ...(typeof suffix === 'string' ? { suffix } : {}),
     ...(resources === undefined ? {} : { resources }),
     ...(actionDescriptors === undefined ? {} : { actionDescriptors }),
   };

@@ -297,6 +297,41 @@ test('production server factory retains active selection and refreshes enabled g
   await hooks.dispose?.()
 })
 
+test('production recall opts in only for a successfully resolved matching root session', async () => {
+  const requests: ContextRequest[] = []
+  const pool: WorkerPool = {
+    async request(req) {
+      requests.push(req)
+      return { version: 1, kind: 'result', requestId: req.requestId, sessionId: req.sessionId, generation: req.generation,
+        capabilityRevision: req.capabilityRevision, status: 'ok', scope: 'demo', diagnostics: [],
+        blocks: req.operation === 'recall' ? [{ id: 'memory:local', text: 'Synthetic scoped baseline', priority: 50, category: 'memory' }] : [] }
+    },
+    async dispose() {},
+  }
+  const server = createServerPlugin({ workerPool: () => pool, actionMatcher: () => ({
+    async match() { return [] }, async matchDetailed() { return { status: 'ok', blocks: [] } }, async dispose() {}, diagnostics: [],
+  }) })
+  const replies = new Map<string, unknown>([
+    ['empty', { data: {} }], ['error', { error: { message: 'synthetic failure' }, data: { id: 'error' } }],
+    ['mismatch', { data: { id: 'different' } }], ['child', { data: { id: 'child', parentID: 'root' } }],
+    ['root', { data: { id: 'root' } }],
+  ])
+  const client = { session: { async get({ path }: { path: { id: string } }) { return replies.get(path.id) } } }
+  const hooks = await server({ client, directory: '/synthetic/project', worktree: '/synthetic' } as never,
+    { python: '/synthetic/python', vault: '/synthetic/vault', tools: '/synthetic/tools' } as never)
+  try {
+    for (const sessionID of replies.keys()) {
+      await hooks['chat.message']!({ sessionID } as never, { message: { role: 'user', id: 'm' },
+        parts: [{ type: 'text', text: 'Inspect the synthetic project fixture' }] } as never)
+      const output = { system: [] as string[] }
+      await hooks['experimental.chat.system.transform']!({ sessionID, model: {} } as never, output)
+      assert.ok(output.system.some((text) => text.includes('Synthetic scoped baseline')), sessionID)
+      assert.equal(requests.find((req) => req.sessionId === sessionID && req.operation === 'recall')?.origin,
+        sessionID === 'root' ? 'user' : 'task', sessionID)
+    }
+  } finally { await hooks.dispose?.() }
+})
+
 test('production scope invalidates on A-to-B cwd change before B inference without shell.env', async () => {
   const requests: ContextRequest[] = []
   const pool: WorkerPool = {

@@ -28,7 +28,7 @@ def test_actual_ordinary_prompt_hook(tmp_path):
     if not bash:
         pytest.skip('set PROBE_BASH to installed Bash')
     top=tmp_path.resolve(); project=top/'project'; project.mkdir()
-    (project/'CLAUDE.md').write_text('<!-- symbiosis-brain v1: scope=quartz -->')
+    (project/'CLAUDE.md').write_text('<!-- symbiosis-brain v1: scope=quartz -->', encoding='utf-8')
     vault=top/'vault'
     note(vault,'quartz/patterns/local.md','quartz','Xylophone mallet velvet metronome')
     note(vault,'quartz/patterns/primary.md','quartz',BODY)
@@ -86,4 +86,4 @@ if os.environ.get('TEST_MODE')=='stale':
     for key,q in [('nomatch','Xylophone mallet velvet metronome'),('service', '<cross-session-message> '+QUERY)]:
         assert run(key,q)==run('off_'+key,q)
     assert b'raven/patterns/bearing.md' not in run('stale')
-    assert source.read_text()=='changed after baseline sync'
+    assert source.read_text(encoding='utf-8')=='changed after baseline sync'

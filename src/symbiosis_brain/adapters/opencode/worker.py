@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import sqlite3
 import sys
 import time
@@ -81,7 +82,9 @@ def serve(
         _write_frame(output_stream, result)
 
 
-def _service_factory(vault_path: str | None) -> Callable[[str], Callable[[ContextRequest], ContextResult]]:
+def _service_factory(
+    vault_path: str | None, emit_baseline: Callable[[dict], None] | None = None,
+) -> Callable[[str], Callable[[ContextRequest], ContextResult]]:
     def factory(role: str) -> Callable[[ContextRequest], ContextResult]:
         from pathlib import Path
 
@@ -93,13 +96,14 @@ def _service_factory(vault_path: str | None) -> Callable[[str], Callable[[Contex
         scope_unset = object()
 
         def result(request: ContextRequest, *, blocks: list | None = None, diagnostics: list[str] | None = None,
-                   resources=None, action_descriptors: list | None = None, scope=scope_unset) -> ContextResult:
+                   resources=None, action_descriptors: list | None = None, scope=scope_unset,
+                   suffix: str = "") -> ContextResult:
             return ContextResult(
                 request_id=request.request_id, session_id=request.session_id,
                 generation=request.generation, capability_revision=request.capability_revision,
                 status="degraded" if diagnostics else "ok", scope=request.scope if scope is scope_unset else scope,
                 blocks=blocks or [], diagnostics=diagnostics or [], resources=resources,
-                action_descriptors=action_descriptors,
+                action_descriptors=action_descriptors, suffix=suffix,
             )
 
         def handle(request: ContextRequest) -> ContextResult:
@@ -192,14 +196,53 @@ def _service_factory(vault_path: str | None) -> Callable[[str], Callable[[Contex
                             return result(request)
                         from .recall import recall_hits
 
-                        hits = recall_hits(request.query, request.scope, reader, limit=5)
+                        capture = None
+                        if (emit_baseline is not None and request.origin == "user"
+                                and request.scope != "global" and request.boundary
+                                and os.environ.get("SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT")):
+                            try:
+                                from symbiosis_brain import cross_project
+                                from symbiosis_brain.retrieval_log import SERVICE_QUERY_PREFIXES
+
+                                if (cross_project.enabled() and len(request.query.strip()) >= 15
+                                        and not request.query.lstrip().startswith(('/', *SERVICE_QUERY_PREFIXES))):
+                                    capture = cross_project.Capture()
+                                    engine._prompt_query_capture = capture.vectors
+                            except Exception:
+                                capture = None
+                        try:
+                            hits = recall_hits(request.query, request.scope, reader, limit=5)
+                        finally:
+                            if capture is not None:
+                                del engine._prompt_query_capture
                         from .protocol import ContextBlock
 
                         blocks = [ContextBlock(
                             id=f"memory:{hit.get('path', 'unknown')}",
                             text=str(hit.get("gist") or ""), priority=50, category="memory",
                         ) for hit in hits if hit.get("gist")]
-                        return result(request, blocks=blocks)
+                        baseline = result(request, blocks=blocks)
+                        if capture is None or not capture.vectors:
+                            return baseline
+                        # Flush the scoped result before any optional filesystem or unscoped index work.
+                        emit_baseline({**baseline.to_wire(), "more": True})
+                        deadline = time.monotonic() + cross_project.OPTIONAL_SECONDS
+                        suffix = ""
+                        try:
+                            from .bootstrap import resolve_project
+
+                            cwd, boundary = Path(request.cwd), Path(request.boundary)
+                            if cwd.is_absolute() and boundary.is_absolute():
+                                cwd, boundary = cwd.resolve(strict=True), boundary.resolve(strict=True)
+                                project = resolve_project(cwd, vault, boundary, require_confirmed_marker=True)
+                                if cwd.is_dir() and not project.global_only and project.scope == request.scope:
+                                    capture.completed = True
+                                    visible = '\n'.join(block.id for block in blocks)
+                                    suffix = cross_project.hints(vault, request.scope, request.query, capture,
+                                                                 visible, ("user",), deadline)
+                        except Exception:
+                            pass
+                        return result(request, suffix=suffix if time.monotonic() < deadline else "")
                     except (IndexNotReady, OSError, sqlite3.Error, ImportError):
                         if attempt == 2:
                             return result(request, diagnostics=["index-not-ready-retry-exhausted"])
@@ -215,7 +258,6 @@ def _service_factory(vault_path: str | None) -> Callable[[str], Callable[[Contex
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    import os
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--worker", action="store_true", required=True)
@@ -223,4 +265,5 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--vault", required=True)
     args = parser.parse_args(argv)
     os.environ["SYMBIOSIS_BRAIN_VAULT"] = args.vault
-    return serve(sys.stdin.buffer, sys.stdout.buffer, _service_factory(args.vault), role=args.role)
+    output = sys.stdout.buffer
+    return serve(sys.stdin.buffer, output, _service_factory(args.vault, lambda frame: _write_frame(output, frame)), role=args.role)

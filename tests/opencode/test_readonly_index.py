@@ -277,6 +277,65 @@ def test_adapter_recall_never_calls_index_or_storage_mutation_apis(tmp_path: Pat
     assert [block.id for block in result.blocks] == ["memory:fixture.md"]
 
 
+@pytest.mark.parametrize("case", ["allowed", "wrong-grant", "disabled", "wrong-scope", "fallback", "draft", "task", "action", "command"])
+def test_worker_stages_external_memory_only_for_authorized_project_turn(tmp_path, monkeypatch, case):
+    from dataclasses import replace
+    from hashlib import sha256
+    from io import BytesIO
+    import json
+
+    from symbiosis_brain import search
+    from symbiosis_brain.adapters.opencode.protocol import ContextRequest, encode_frame
+    from symbiosis_brain.adapters.opencode.worker import _service_factory, _write_frame, serve
+
+    vault = tmp_path / "vault"
+    path = vault / ".index" / "brain.db"
+    path.parent.mkdir(parents=True)
+    _fixture(path)
+    _add_candidates(path)
+    note = vault / "other/wiki/rotor.md"
+    note.parent.mkdir(parents=True)
+    text = "---\nscope: other\ntype: wiki\n---\nInspect the amber rotor before packing.\n"
+    note.write_text(text, encoding="utf-8")
+    with sqlite3.connect(path) as conn:
+        conn.execute("INSERT INTO notes VALUES (?, ?, ?, 'wiki', 'other', '[]', ?, ?, 'now', 'now', NULL, NULL)",
+                     ("other/wiki/rotor.md", "Amber rotor", text, '{"gist":"Check synthetic rotor alignment."}', sha256(text.encode()).hexdigest()[:16]))
+        conn.execute("INSERT INTO notes_fts(rowid, title, content, tags) SELECT rowid, title, content, tags FROM notes WHERE path='other/wiki/rotor.md'")
+    project = tmp_path / "sample"
+    project.mkdir()
+    if case != "fallback":
+        marker = "scope=other" if case == "wrong-scope" else "scope=sample, status=draft" if case == "draft" else "scope=sample"
+        (project / "CLAUDE.md").write_text(f"<!-- symbiosis-brain v1: {marker} -->", encoding="utf-8")
+    monkeypatch.setenv("SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT", str(tmp_path if case == "wrong-grant" else vault))
+    monkeypatch.setenv("SYMBIOSIS_BRAIN_CROSS_PROJECT", "0" if case == "disabled" else "1")
+    calls = []
+    def embed(query, model):
+        calls.append(query)
+        return [1.0, 0.0, 0.0, 0.0]
+    monkeypatch.setattr(search, "_embed_query", embed)
+    request = ContextRequest(request_id="recall", session_id="session", generation=1, operation="recall",
+                             cwd=str(project), boundary=str(project), scope="sample", origin="user",
+                             capability_revision=0, query="Inspect the amber rotor before packing.")
+    if case in ("task", "action"):
+        request = replace(request, origin=case)
+    if case == "command":
+        request = replace(request, query="/inspect the amber rotor before packing.")
+    output = BytesIO()
+    serve(BytesIO(encode_frame(request)), output, _service_factory(str(vault), lambda frame: _write_frame(output, frame)), role="retrieval")
+    hello, baseline, *finals = map(json.loads, output.getvalue().splitlines())
+    assert hello["kind"] == "hello"
+    assert all("other/" not in block["id"] for block in baseline["blocks"])
+    assert any(block["id"] == "memory:global/amber.md" for block in baseline["blocks"])
+    assert calls == [request.query]
+    if case == "allowed":
+        assert baseline["more"] is True
+        (final,) = finals
+        assert final["blocks"] == []
+        assert "other/wiki/rotor.md" in final["suffix"]
+    else:
+        assert not any("suffix" in frame for frame in [baseline, *finals])
+
+
 def test_killed_subprocess_during_real_vec_lookup_leaves_schema_and_logical_content_unchanged(tmp_path: Path) -> None:
     path = tmp_path / "kill-during-query.sqlite3"
     _fixture(path)

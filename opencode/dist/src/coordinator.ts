@@ -75,6 +75,9 @@ interface SessionState {
   bootstrapController?: AbortController
   routeDescriptors: NonNullable<ContextResult['actionDescriptors']>
   snapshot: string
+  recallWindow?: { generation: number; deadline: number }
+  stagedRecall?: string
+  external?: { generation: number; expires: number; text: string }
   snapshotGeneration: number
   snapshotExpires: number
   lastActivity: number
@@ -107,7 +110,7 @@ function sameCapabilities(a: Capabilities, b: Capabilities): boolean {
     && ['tools', 'mcp', 'skills'].every((key) => [...a[key as keyof Capabilities] as string[]].sort().join('\0') === [...b[key as keyof Capabilities] as string[]].sort().join('\0'))
 }
 
-export function formatSnapshot(bootstrap: Iterable<ContextBlock>, blocks: Iterable<ContextBlock>, limits: Pick<CoordinatorSettings, 'blockLimit' | 'snapshotChars' | 'bootstrapChars'> = {}): string {
+export function formatSnapshot(bootstrap: Iterable<ContextBlock>, blocks: Iterable<ContextBlock>, limits: Pick<CoordinatorSettings, 'blockLimit' | 'snapshotChars' | 'bootstrapChars'> = {}, suffix?: string): string {
   const bootstrapCap = limits.bootstrapChars ?? DEFAULT_BOOTSTRAP_CHARS
   const totalCap = limits.snapshotChars ?? DEFAULT_SNAPSHOT_CHARS
   const blockLimit = limits.blockLimit ?? DEFAULT_BLOCK_LIMIT
@@ -167,6 +170,7 @@ export function formatSnapshot(bootstrap: Iterable<ContextBlock>, blocks: Iterab
     hintSections.push(section)
     total += section.length + 2
   }
+  if (suffix && hintSections.join('\n\n').length + (hintSections.length ? 2 : 0) + suffix.length <= totalCap) hintSections.push(suffix)
   return [...bootstrapSections, ...hintSections].join('\n\n')
 }
 
@@ -363,8 +367,18 @@ export function createCoordinator(
     const key = `recall\0${generation}\0${origin}\0${revision}\0${normalizeKey(query)}`
     track(state, key, generation, revision, 'recall', async (signal) => {
       const req = makeRequest(state, 'recall', origin, generation, query)
-      const frame = await pool.request(req, signal)
-      accept(state, frame, generation, revision, 'recall')
+      let baselineDelivered = false
+      const frame = await pool.request(req, signal, (baseline) => {
+        baselineDelivered = true
+        if (valid(state, generation, revision, 'recall')) state.stagedRecall = key
+        accept(state, baseline, generation, revision, 'recall')
+      })
+      if (!baselineDelivered) accept(state, frame, generation, revision, 'recall')
+      const window = state.recallWindow
+      if (baselineDelivered && frame.suffix && origin === 'user' && !signal.aborted
+        && valid(state, generation, revision, 'recall') && (!window || window.generation !== generation || clock.now() < window.deadline)) {
+        state.external = { generation, expires: clock.now() + ttl, text: frame.suffix }
+      }
     })
   }
 
@@ -449,9 +463,15 @@ export function createCoordinator(
     return winner
   }
 
+  function pendingForPrepare(state: SessionState, generation: number): PendingJob[] {
+    const window = state.recallWindow
+    const expired = window?.generation === generation && clock.now() >= window.deadline
+    return [...state.pending.values()].filter((job) => job.generation === generation && !(expired && job.key === state.stagedRecall))
+  }
+
   async function waitForPending(state: SessionState, generation: number, deadline: number, deadlinePromise: Promise<void>): Promise<boolean> {
     while (clock.now() < deadline) {
-      const pending = [...state.pending.values()].filter((job) => job.generation === generation).map((job) => job.promise)
+      const pending = pendingForPrepare(state, generation).map((job) => job.promise)
       if (!pending.length) return true
       const result = await raceDeadline(Promise.all(pending).then(() => undefined), deadline, deadlinePromise)
       if (!result.hit) return false
@@ -507,6 +527,7 @@ export function createCoordinator(
         expire(state)
         const generation = state.generation
         const deadline = clock.now() + prepareBudget
+        if (state.recallWindow?.generation !== generation) state.recallWindow = { generation, deadline }
         const waitUntilDeadline = clock.waitUntil(deadline)
         const caps = refreshCaps(state, deadline)
         const capWait = await raceDeadline(caps, deadline, waitUntilDeadline)
@@ -514,7 +535,7 @@ export function createCoordinator(
         if (generation !== state.generation) return ''
         scheduleBootstrap(state)
         rematchObservedActions(state)
-        const hasCurrentWork = [...state.pending.values()].some((job) => job.generation === generation)
+        const hasCurrentWork = pendingForPrepare(state, generation).length > 0
         if (!hasCurrentWork && state.snapshot && state.snapshotExpires > clock.now() && state.snapshotGeneration === generation) return state.snapshot
         const allReady = await waitForPending(state, generation, deadline, waitUntilDeadline)
         if (!allReady) diagnostic(state, 'prepare_timeout')
@@ -525,9 +546,10 @@ export function createCoordinator(
         if (generation !== state.generation) return ''
         const boot = [...state.blocks.values()].filter((block) => block.category === 'bootstrap')
         const rest = [...state.blocks.values()].filter((block) => block.category !== 'bootstrap')
-        state.snapshot = formatSnapshot(boot, rest, settings)
+        const suffix = state.external?.generation === generation && state.external.expires > clock.now() ? state.external.text : undefined
+        state.snapshot = formatSnapshot(boot, rest, settings, suffix)
         state.snapshotGeneration = generation
-        state.snapshotExpires = Math.min(...state.blockExpires.values())
+        state.snapshotExpires = Math.min(...state.blockExpires.values(), suffix ? state.external!.expires : Infinity)
         return state.snapshot
       } finally {
         state.activePrepares = Math.max(0, state.activePrepares - 1)

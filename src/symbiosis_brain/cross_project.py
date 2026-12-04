@@ -114,7 +114,7 @@ def hints(vault, scope, query, capture, visible, excluded, deadline):
                     return ''
                 engine._public_prompt_capture=(blob,model)
             # Match the public handler's five rows; gist decoration runs after ranking.
-            hits=engine.search(query, limit=5, mode='gist')
+            hits=engine.search(query, limit=5, mode='gist', include_closed=True)
         lines=[]
         remaining=800-len(_HEADER.encode())
         for hit in hits:

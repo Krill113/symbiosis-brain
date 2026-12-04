@@ -14,7 +14,7 @@ def test_supervisor_publishes_shared_hint_without_changing_local_bytes(tmp_path)
     vault, project, state = (tmp_path / x for x in ('vault', 'project', 'state'))
     for path in (vault, project, state):
         path.mkdir()
-    (project/'CLAUDE.md').write_text('<!-- symbiosis-brain v1: scope=toy -->\n')
+    (project/'CLAUDE.md').write_text('<!-- symbiosis-brain v1: scope=toy -->\n', encoding='utf-8')
     for scope, gist, text in (
         ('toy', 'Local packing policy.', 'The packing desk keeps its ledger open.'),
         ('other', 'Source gist.', 'Inspect tray.rotor and verify numbered inserts before starting a packing run.'),

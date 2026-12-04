@@ -67,6 +67,13 @@ If triggered at session end or after a multi-step task — do a quick self-scan 
 
 **After the scan above, invoke skill `brain-autolearn`** — repeated mistakes and repeated actions → action rules / scripts / skills / proposals, owner kept in the loop. It records its own findings through its own procedure — keep them out of this retrospective. On a clean session it must end in seconds with "nothing".
 
+**Field checks (at session close only, after `brain-autolearn` returns).** On a wrap-up `/brain-save`, resolve the configured vault and use its `global/files/reminders/field-checks/` directory directly. Missing directory or `PAUSED` marker: skip silently. Never read checks at startup, on a mid-task save, or before the observed work. Do not copy open questions into indexed notes or handoffs.
+
+- From this session's actual work, identify the tools or workflows used. Inspect only `open/<subject>/*.md` for those subjects, across project boundaries. Skip the registration session, mentions, rehearsals and nonmatching operations. No qualifying case: no write or message.
+- For a qualifying case, append a dated observation with a stable episode reference, what happened, evidence, effect (helped / harmed / no observed difference / inconclusive), and next step. Compare actual actions, not promises. Report the finding to the owner, including positive results. Leave inconclusive checks open; otherwise move the updated file to `closed/<subject>/` without overwriting. Do not count one episode twice or claim a failed write succeeded. Only actionable follow-ups go in the tool backlog.
+- Only after handling another eligible check, inspect `open/field-checks/` for a check of this mechanism itself. It cannot trigger itself or turn a rehearsal into field evidence.
+- To register a future check, create one Markdown file under `open/<subject>/` with the change, origin episode, observable occasion and question. Use a stable tool or workflow name; reuse an existing equivalent check. Explicit opt-in creates the directory. Once enabled, register unresolved real-use questions proactively when relevant, without opening unrelated checks. Use filesystem tools, not Brain note APIs.
+
 Most sessions produce 0 findings. Don't force it. If nothing stands out — skip to end.
 Each finding that passes the scan goes through Steps 1–7 as usual.
 

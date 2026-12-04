@@ -1,4 +1,4 @@
-# Symbiosis Brain for OpenCode — 0.7.1
+# Symbiosis Brain for OpenCode
 
 The OpenCode adapter adds scoped project bootstrap, hybrid memory recall and
 tool guidance to normal OpenCode sessions. It uses the same vault, search
@@ -27,16 +27,14 @@ not need to be installed.
 Run these commands in PowerShell. Choose your own permanent vault path:
 
 ```powershell
-uv tool install "symbiosis-brain==0.7.1"
+uv tool install symbiosis-brain
 symbiosis-brain init-vault --vault "$HOME/symbiosis-brain-vault"
 symbiosis-brain setup opencode --vault "$HOME/symbiosis-brain-vault"
 symbiosis-brain doctor opencode
 ```
 
-For a reviewed development build or release artifact supplied as a wheel,
-replace the first line with
-`uv tool install "./symbiosis_brain-0.7.1-py3-none-any.whl"`. Successful local
-acceptance remains separate from package installation.
+If you have a reviewed wheel instead, pass its actual file path to
+`uv tool install` in place of `symbiosis-brain`.
 
 **Quit and restart OpenCode.** Plugins and commands are loaded at startup.
 Review the host's native permission/trust prompts normally; the adapter does not

@@ -343,7 +343,7 @@ def test_alias_reply_acknowledges_only_requested_note(vault):
     """
     result = subprocess.run([node, "--experimental-strip-types", "--input-type=module", "-e", script,
                              json.dumps([alias, replies])], cwd=Path(__file__).resolve().parents[1],
-                            capture_output=True, text=True, timeout=15)
+                            capture_output=True, encoding="utf-8", timeout=15)
     assert result.returncode == 0, result.stderr
 
 

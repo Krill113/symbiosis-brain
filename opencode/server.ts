@@ -335,7 +335,8 @@ export function createServerPlugin(factories: {
     async isChildSession(sessionId) {
       const result = await input.client.session.get({ id: sessionId, path: { id: sessionId }, directory: cwd, query: { directory: cwd } } as never)
       const session = asRecord(responseData(result))
-      return typeof session?.parentID === 'string' && session.parentID.length > 0
+      if (asRecord(result)?.error != null || session?.id !== sessionId) throw new Error('session_metadata_unavailable')
+      return session.parentID != null
     },
     onSessionLocation(sessionId, currentCwd, currentBoundary, currentScope) {
       const resolvedCwd = resolve(currentCwd)

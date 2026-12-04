@@ -143,6 +143,21 @@ Follow the matching recipe. Prefer, in this order: a deterministic guard in an
 in-house tool or launcher (proposed under Tier 3 unless the current task already
 allows that change) → an action rule or route → a note.
 
+**Trial for a judgment rule.** When the one `ready` item is a new or revised rule
+whose applicability the agent must judge, test the draft before changing the live
+rule. Pick two cases: a recurrence and a look-alike where the action is wrong.
+Name the expected action in each before running either. Replay both in fresh
+contexts with the current rule (or no rule), then with the draft; keep inputs
+and tools the same. Compare actions taken, not explanations or trigger hits.
+
+- Helps on the recurrence and avoids the wrong action on the look-alike → keep
+  the rule with its applicability condition, subject to the usual approvals.
+- Baseline already does both correctly → discard the redundant change. If the
+  draft misses or overreaches, narrow it and retest before adoption.
+- No safe replay available → leave the rule unchanged; mark `blocked` and say
+  what evidence is missing. On the next independent occurrence, note what the
+  agent actually did without prompting; a replay is not field evidence.
+
 Whatever the tier, the artifact is not done until:
 
 - it has a **route** in `tool-routing.local.json` (prompt triggers and/or command

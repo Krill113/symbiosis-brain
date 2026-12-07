@@ -234,17 +234,8 @@ def test_packaged_winforms_controls_construct_hidden_without_notifying(tmp_path)
     [IO.File]::WriteAllText($script:watch[0], '{}')
     if (-not (CheckDue $now $deadline (WatchStamp) $before $false)) { throw "file change was ignored" }
     $script:updatingChoices = $true
-    function CaptureLayout($name) {
-        # Print the hidden control tree into a bitmap; never show the top-level window.
-        $bitmap = [Drawing.Bitmap]::new($form.ClientSize.Width, $form.ClientSize.Height)
-        try {
-            $create = [Windows.Forms.Control].GetMethod('CreateControl', [Reflection.BindingFlags]'Instance,NonPublic', $null, [Type[]]@([bool]), $null)
-            [void]$create.Invoke($form, [object[]]@($true))
-            $form.DrawToBitmap($bitmap, [Drawing.Rectangle]::new([Drawing.Point]::Empty, $form.ClientSize))
-            if ($bitmap.GetPixel(2, 2).ToArgb() -ne $bar.BackColor.ToArgb()) { throw 'offscreen capture omitted header' }
-            $bitmap.Save((Join-Path $State "$name.png"), [Drawing.Imaging.ImageFormat]::Png)
-        } finally { $bitmap.Dispose() }
-    }
+    # Keep the CI probe on hidden controls. Forcing a native render with
+    # DrawToBitmap depends on a usable desktop; captures belong to UI acceptance.
     foreach ($dpi in 96, 120, 144, 192) {
         $installed.Text = 'Installed version 0.7.5'
         $checked.Text = 'Last checked: 12/05/2026 10:30'
@@ -257,21 +248,17 @@ def test_packaged_winforms_controls_construct_hidden_without_notifying(tmp_path)
             $textSize = [Windows.Forms.TextRenderer]::MeasureText($button.Text.Replace('&', ''), $button.Font)
             if ($button.Width -le $textSize.Width -or $button.Height -le $textSize.Height) { throw "clipped action at $dpi" }
         }
-        if ($dpi -eq 120) { CaptureLayout 'normal-125' }
         $status.Text = 'Version 0.7.6 available'
         LayoutWidget $dpi $true $false $false
         $update = $form.ClientSize.Height
-        if ($dpi -eq 120) { CaptureLayout 'update-125' }
         $chooser.Items.Clear()
         [void]$chooser.Items.Add('Synthetic connection')
         LayoutWidget $dpi $true $false $true
-        [void]$chooser.Handle
         $chooser.SelectedIndex = 0
         $size = $form.ClientSize
         LayoutWidget $dpi $true $false $true
         if ($form.ClientSize -ne $size) { throw "layout grows on redraw at $dpi" }
         if ($update -le $normal -or $form.ClientSize.Height -le $update) { throw "empty rows at $dpi" }
-        if ($dpi -eq 120) { CaptureLayout 'chooser-125' }
     }
     "hidden controls OK"
     ''')

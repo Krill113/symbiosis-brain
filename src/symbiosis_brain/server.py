@@ -6,6 +6,7 @@ import logging.handlers
 import os
 import re
 import sqlite3
+import sys
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -39,6 +40,7 @@ from symbiosis_brain.gist_limits import GIST_SOFT_LIMIT
 from symbiosis_brain.validation import validate_note, ValidationError, new_links_introduced
 from symbiosis_brain.parent_watchdog import start_parent_watchdog
 from symbiosis_brain.sqlite_health import sqlite_warning
+from symbiosis_brain.update import release_status
 
 import frontmatter
 import yaml
@@ -672,7 +674,7 @@ async def list_tools() -> list[Tool]:
                 "section": {"type": "string", "description": "Literal-first heading name for section view."},
                 "heading_offset": {"type": "integer", "minimum": 0},
                 "expected_revision": {"type": "string", "description": "Required with heading_offset."},
-                "position": {"type": "object", "description": "Unchanged next_position from the previous page."},
+                "position": {"type": "object", "description": "Unchanged next_position from the previous page. Repeat path, view, and the original section selector (section or heading_offset with expected_revision), if used."},
             },
             "required": ["path"],
         }),
@@ -755,8 +757,11 @@ async def list_tools() -> list[Tool]:
                 },
             },
         }),
-        Tool(name="brain_status", description="Show vault status: note count, entity count, index health", inputSchema={
-            "type": "object", "properties": {},
+        Tool(name="brain_status", description="Show vault and cached release status", inputSchema={
+            "type": "object", "properties": {
+                "bootstrap": {"type": "boolean", "default": False,
+                              "description": "Only for user-facing brain-init: claim one pending update notice."},
+            },
         }),
         Tool(name="brain_sync", description="Re-sync vault files to database (after manual edits)", inputSchema={
             "type": "object",
@@ -1437,6 +1442,21 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
             by_type[n["note_type"]] = by_type.get(n["note_type"], 0) + 1
         for t, count in sorted(by_type.items()):
             text += f"  {t}: {count}\n"
+        runtime = release_status.current_runtime()
+        release = release_status.read_release_status(runtime)
+        text += f"Brain running version: {release.running_version}\n"
+        text += f"Brain installed version: {release.installed_version}\nRelease check: {release.state}\n"
+        if release.checked_at:
+            text += f"Release metadata last checked: {release.checked_at}\n"
+        if release.available_version:
+            text += f"Latest eligible cached release: {release.available_version}\n"
+        if release.guide_url:
+            text += f"Update guide: {release.guide_url}\n"
+        if arguments.get("bootstrap") is True:
+            if release.state in {"never_checked", "offline", "stale", "guide_pending"}:
+                release_status.start_refresh()
+            if release_status.take_notice(runtime, channel="agent", status=release):
+                text += f"Update notice: Symbiosis Brain {release.available_version} is available. {release.guide_url}\n"
         return [TextContent(type="text", text=text)]
 
     elif name == "brain_sync":
@@ -1648,6 +1668,11 @@ async def _run_server(vault_path: Path):
 
     try:
         init_task = asyncio.create_task(_background_init())
+        release_status.start_refresh()
+        if sys.platform == "win32":
+            from symbiosis_brain.update import tray_state
+
+            tray_state.start(vault=vault_path, automatic=True)
 
         async with stdio_server() as (read_stream, write_stream):
             server_task = asyncio.create_task(

@@ -192,4 +192,6 @@ def test_resources_rejects_ambiguous_selection():
 
 def test_candidate_version():
     import symbiosis_brain
-    assert symbiosis_brain.__version__ == "0.7.4"
+    from symbiosis_brain.update.inventory import bundled_manifest
+
+    assert symbiosis_brain.__version__ == bundled_manifest().target

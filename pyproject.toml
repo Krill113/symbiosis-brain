@@ -21,6 +21,7 @@ dependencies = [
     # 2.x port lands, a fresh resolve must stay on 1.x.
     "mcp>=1.0.0,<2.0.0",
     "python-frontmatter>=1.1.0",
+    "packaging>=24.2",
     # The embedding stack is bounded to versions verified together. PyPI installs
     # do not read uv.lock, and an unbounded transitive onnxruntime resolved to
     # 1.29.0, which hung inside InferenceSession.run on a real vault and ran ~7x
@@ -66,8 +67,8 @@ packages = ["src/symbiosis_brain"]
 "opencode/dist" = "symbiosis_brain/opencode"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/symbiosis_brain", "hooks", "skills", "commands", "templates", "tests", "opencode", "docs/codex-quickstart.md", ".gitattributes", "README.md", "LICENSE"]
-exclude = ["opencode/node_modules"]
+include = ["src/symbiosis_brain", "hooks", "skills", "commands", "templates", "tests", "opencode", "docs/codex-quickstart.md", "docs/claude-code-setup.md", "docs/updating-brain.md", ".gitattributes", "README.md", "LICENSE"]
+exclude = ["opencode/node_modules", "/docs/superpowers"]
 
 [tool.hatch.build.targets.sdist.force-include]
 "opencode/dist" = "opencode/dist"

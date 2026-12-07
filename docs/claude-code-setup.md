@@ -15,12 +15,9 @@ The setup adds a memory layer beside Claude Code's existing features. OpenCode a
 
 ## Upgrade or repair
 
-1. Close Claude Code before upgrading. On Windows, a running Brain process can hold the installed executable open.
-2. Run `uv tool upgrade symbiosis-brain`. If you installed an exact version from PyPI, explicitly install the version you want instead of assuming `uv tool upgrade` will move the pin.
-3. Run `symbiosis-brain setup claude-code --repair` to refresh Brain's installed hooks and skills.
-4. Run `symbiosis-brain doctor`, then restart Claude Code.
+For a release install, follow [Updating Brain for v0.7.5](https://github.com/Krill113/symbiosis-brain/blob/v0.7.5/docs/updating-brain.md) before changing the package. The updater checks existing bindings and managed components; restart only as reported. On Windows it can ask you to close a process before retrying if that process holds the runtime open.
 
-For an editable install, update the checkout and run `uv tool install --editable . --force` from it instead of step 2. A package upgrade alone does not refresh the installed integration. See the [release notes](release-notes/) for version-specific guidance.
+For a developer-managed editable install, update the checkout, reinstall with `uv tool install --editable . --force` and use the checkout's existing repair procedure. `symbiosis-brain setup claude-code --repair` is a repair command, not the release update path.
 
 Run `symbiosis-brain uninstall` to remove the Claude Code integration. Uninstall preserves the vault. To diagnose problems without upgrading, start with `symbiosis-brain doctor`.
 

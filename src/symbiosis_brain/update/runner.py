@@ -1,0 +1,378 @@
+"""Conservative package update coordinator; only inspect known local bindings."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from .adapters import Change, plan_changes, render_change, verify_components
+from .inventory import (Connection, Group, Manifest, ProfileRoots, Runtime, _abs, _first_link,
+                        _json, _optional, _read, _sha, inspect_existing)
+
+_OFFICIAL_INDEX = "https://pypi.org/simple"
+
+
+@dataclass(frozen=True)
+class Approval:
+    id: str
+    path: Path
+    backup: Path
+    action: str
+
+
+@dataclass(frozen=True)
+class ClientResult:
+    adapter: str
+    profile: Path
+    binding: Path
+    version: str | None
+    restart_required: bool
+
+
+@dataclass(frozen=True)
+class GroupResult:
+    state: str
+    step: str
+    clients: tuple[ClientResult, ...]
+    detail: tuple[str, ...] = ()
+    approvals: tuple[Approval, ...] = ()
+    recovery: str = ""
+
+
+@dataclass(frozen=True)
+class UpdateReport:
+    groups: tuple[GroupResult, ...]
+
+    @property
+    def exit_code(self) -> int:
+        return int(not self.groups or any(g.state == "needs_action" for g in self.groups))
+
+
+def _status(group: Group, state: str, step: str, *, detail=(), approvals=(), recovery="", restart=False) -> GroupResult:
+    clients = tuple(ClientResult(c.adapter, c.profile, c.source, c.runtime.version if c.runtime else None,
+                                 restart and c.disposition != "no-write") for c in group.connections)
+    return GroupResult(state, step, clients, tuple(detail), tuple(approvals), recovery)
+
+
+def _atomic(path: Path, raw: bytes, before: bytes | None) -> None:
+    if _first_link(path) is not None or not path.is_absolute():
+        raise ValueError(f"unsafe write target: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, filename = tempfile.mkstemp(prefix=".sb-update-", dir=path.parent)
+    temp = Path(filename)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if _first_link(path) is not None or _optional(path) != before:
+            raise ValueError(f"file changed after preflight: {path}")
+        if before is None:
+            # Never replace a file another writer created after an absence check.
+            os.link(temp, path)
+        else:
+            os.chmod(temp, stat.S_IMODE(path.stat().st_mode))
+            os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+@contextmanager
+def _lease(state: Path, *, name: str = "apply.lock"):
+    path = state / name
+    if _first_link(path) is not None:
+        raise ValueError("unsafe update lock")
+    with path.open("a+b") as f:
+        if f.seek(0, os.SEEK_END) == 0:
+            f.write(b"0")
+            f.flush()
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield  # The OS releases the lease when the handle closes; never unlink it.
+
+
+def _state_directory(roots: ProfileRoots) -> Path:
+    state = _abs(roots.home) / ".symbiosis-brain-update"
+    if _first_link(state) is not None or not roots.home.is_dir():
+        raise ValueError("unverified update state root")
+    state.mkdir(mode=0o700, exist_ok=True)
+    if os.name != "nt" and (state.stat().st_uid != os.getuid() or state.stat().st_mode & 0o077):
+        raise ValueError("update state is not private")
+    return state
+
+
+def _backup(state: Path, path: Path, raw: bytes) -> Path:
+    token = _sha(os.fsencode(str(path)) + b"\0" + raw)
+    dest = state / f"{token}.bak"
+    before = _optional(dest)
+    if before is None:
+        _atomic(dest, raw, None)
+    elif before != raw:
+        raise ValueError(f"backup integrity check failed: {dest}")
+    return dest
+
+
+def _journal(state: Path, runtime: Runtime) -> Path:
+    return state / (_sha(os.fsencode(str(runtime.prefix))) + ".json")
+
+
+def _identity(c: Connection):
+    r = c.runtime
+    return (c.adapter, c.profile, c.source, c.name, c.argv, c.executable, c.vault, c.project_roots,
+            None if r is None else (r.prefix, r.python, r.base_python, r.python_version, r.package, r.layout))
+
+
+def _same_group(inventory, original: Group) -> Group:
+    ids = {_identity(c) for c in original.connections}
+    matches = [g for g in inventory.groups if ids & {_identity(c) for c in g.connections}]
+    if len(matches) != 1 or ids != {_identity(c) for c in matches[0].connections}:
+        raise ValueError("a runtime, binding or shared dependency changed")
+    return matches[0]
+
+
+def _command(runtime: Runtime, target: str, uv: Path | None) -> tuple[str, ...]:
+    requirement = f"symbiosis-brain=={target}"
+    if runtime.layout == "pip-venv":
+        return (str(runtime.python), "-I", "-m", "pip", "--isolated", "install", "--no-compile", "--index-url", _OFFICIAL_INDEX, requirement)
+    if uv is None or not uv.is_absolute() or not uv.is_file() or uv.name.lower() not in {"uv", "uv.exe"}:
+        raise ValueError("supply a verified absolute uv executable with --uv")
+    if uv.resolve().is_relative_to(runtime.prefix):
+        raise ValueError("uv executable must be outside the target runtime")
+    return (str(uv), "--no-config", "tool", "install", "--force", "--python", str(runtime.base_python),
+            "--no-python-downloads", "--default-index", _OFFICIAL_INDEX, requirement)
+
+
+def _manager_env(roots: ProfileRoots, state: Path) -> dict[str, str]:
+    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "COMSPEC", "SSL_CERT_FILE", "SSL_CERT_DIR") if k in os.environ}
+    env.update(HOME=str(roots.home), USERPROFILE=str(roots.home), TEMP=str(state), TMP=str(state), TMPDIR=str(state),
+               UV_CACHE_DIR=str(state / "uv-cache"), PIP_CONFIG_FILE=os.devnull, PIP_DISABLE_PIP_VERSION_CHECK="1")
+    if roots.uv_tool_dir is not None:
+        env["UV_TOOL_DIR"] = str(_abs(roots.uv_tool_dir))
+    if roots.uv_tool_bin_dir is not None:
+        env["UV_TOOL_BIN_DIR"] = str(_abs(roots.uv_tool_bin_dir))
+    return env
+
+
+def _manager(command: tuple[str, ...], env: dict[str, str], cwd: Path) -> int:
+    if command[1:4] == ("-I", "-m", "pip"):
+        check = subprocess.run([*command[:5], "config", "list"], env=env, cwd=cwd,
+                               capture_output=True, check=False)
+        if check.returncode or any(not line.startswith(b":env:.") for line in check.stdout.splitlines() if line.strip()):
+            raise ValueError("effective isolated pip configuration is not empty")
+    return subprocess.run(command, env=env, cwd=cwd, capture_output=True, check=False).returncode
+
+
+def _locked(runtime: Runtime, group: Group, changes: tuple[Change, ...]) -> tuple[str, ...]:
+    if os.name != "nt":
+        return ()
+    from .windows_locks import blocking_files
+
+    files = {runtime.python, *(c.executable for c in group.connections if c.executable is not None),
+             *(r.path for r in group.resources if r.path.is_relative_to(runtime.package)),
+             *(change.path for change in changes)}
+    return blocking_files(files)
+
+
+def _verify_cli(c: Connection, roots: ProfileRoots, state: Path) -> None:
+    if c.runtime is None or c.executable is None:
+        raise ValueError(f"cannot verify CLI for {c.source}")
+    if c.executable == c.runtime.python:
+        command = [str(c.executable), "-I", "-c", "from symbiosis_brain.entry_cli import main; main()", "--version"]
+    else:
+        command = [str(c.executable), "--version"]
+    env = _manager_env(roots, state)
+    env["PYTHONNOUSERSITE"] = "1"
+    result = subprocess.run(command, env=env, cwd=state, capture_output=True, timeout=15, check=False)
+    expected = f"symbiosis-brain {c.runtime.version}".encode("ascii")
+    if result.returncode or result.stdout.strip() != expected:
+        raise ValueError(f"installed CLI --version not verified at {c.executable} (exit {result.returncode})")
+
+
+def verify_existing(group: Group, manifest: Manifest, roots: ProfileRoots | None = None) -> GroupResult:
+    if roots is None:
+        raise ValueError("verification needs the same bounded profile roots used for discovery")
+    if group.blockers:
+        return _status(group, "needs_action", "verify", detail=(f"{i.code}: {i.path}" for i in group.blockers))
+    try:
+        for c in group.connections:
+            verify_components(c, manifest, roots)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return _status(group, "needs_action", "verify", detail=(str(exc),))
+    return _status(group, "no_change", "verified")
+
+
+def update_existing(manifest: Manifest, roots: ProfileRoots, approvals: tuple[str, ...] = (), *,
+                    uv: Path | None = None, manager: Callable = _manager, locked: Callable = _locked) -> UpdateReport:
+    prospective_state = _abs(roots.home) / ".symbiosis-brain-update"
+    preview = inspect_existing(manifest, roots)
+    if any(prospective_state.is_relative_to(c.vault) for g in preview.groups for c in g.connections if c.vault):
+        raise ValueError("private update state would be written inside a known vault")
+    with _lease(state := _state_directory(roots)):
+        inventory = inspect_existing(manifest, roots)
+        pending = tuple(p for p in state.glob("*.json") if len(p.stem) == 64
+                        and all(ch in "0123456789abcdef" for ch in p.stem))
+        if pending and not inventory.groups:
+            return UpdateReport((_pending_result(Group((), (), (), ()), pending),))
+        if not inventory.groups:
+            return UpdateReport((_status(Group((), (), (), ()), "needs_action", "inventory",
+                    detail=tuple(f"{i.code}: {i.path}" for i in inventory.blockers) or ("no verified existing connections",)),))
+        outcomes = []
+        for g in inventory.groups:
+            try:
+                journals = _matching_journals(g, pending)
+                if journals:
+                    outcomes.append(_pending_result(g, journals))
+                    continue
+                current = _same_group(inspect_existing(manifest, roots), g)
+                outcomes.append(_apply_group(current, manifest, roots, state, approvals, uv, manager, locked))
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                outcomes.append(_status(g, "needs_action", "preflight", detail=(str(exc),)))
+        return UpdateReport(tuple(outcomes))
+
+
+def _matching_journals(group: Group, pending: tuple[Path, ...]) -> tuple[Path, ...]:
+    sources = {c.source for c in group.connections}
+    prefixes = {r.prefix for r in group.runtimes}
+    matched = []
+    for path in pending:
+        try:
+            record = _json(_read(path))
+            recorded_sources = {_abs(p) for p in record.get("bindings", [])}
+            if (_abs(record["prefix"]) in prefixes or recorded_sources & sources
+                    or not recorded_sources and any(c.runtime is None for c in group.connections)):
+                matched.append(path)
+        except (OSError, ValueError, TypeError, KeyError):
+            matched.append(path)  # Cannot prove which group owns a damaged journal.
+    return tuple(matched)
+
+
+def _pending_result(group: Group, journals: tuple[Path, ...]) -> GroupResult:
+    return _status(group, "needs_action", "recovery", recovery="Prior transaction was not completed; "
+                   "inspect journals and their preimages before manual recovery. Retry is not automated: "
+                   + ", ".join(str(path) for path in journals))
+
+
+def _apply_group(group, m, roots, state, approvals, uv, manager, locked) -> GroupResult:
+    # A prior crash can leave a manager active or an incompletely replaced environment.
+    # Never infer rollback or start another manager against its files.
+    if any(_optional(_journal(state, r)) is not None for r in group.runtimes):
+        return _status(group, "needs_action", "recovery", recovery="Prior transaction was not completed; inspect its journal and backups. Retry is not automated.")
+    approvals_needed = []
+    unhandled = []
+    role_paths = {i.path for i in group.blockers if i.code == "packaged-skill-modified"}
+    for issue in group.blockers:
+        resource = next((r for r in group.resources if r.path == issue.path), None)
+        if (issue.path in role_paths and issue.code == "packaged-skill-modified" and resource is not None
+                and resource.source and resource.old_sha256 != resource.target_sha256):
+            original = _read(issue.path)
+            if _sha(original) != resource.observed_sha256:
+                raise ValueError(f"skill changed during preflight: {issue.path}")
+            token = _sha(os.fsencode(str(issue.path)) + b"\0replace-skill\0" + original + resource.target_sha256.encode())
+            backup = _backup(state, issue.path, original)
+            if token not in approvals:
+                approvals_needed.append(Approval(token, issue.path, backup, "replace modified packaged skill"))
+        elif issue.code == "uv-pin-needs-decision":
+            original = _read(issue.path)
+            token = _sha(os.fsencode(str(issue.path)) + b"\0change-pin\0" + original + m.target.encode())
+            backup = _backup(state, issue.path, original)
+            if token not in approvals:
+                approvals_needed.append(Approval(token, issue.path, backup, "change uv version pin"))
+        else:
+            unhandled.append(f"{issue.code}: {issue.path} {issue.detail}".rstrip())
+    if unhandled or approvals_needed:
+        return _status(group, "needs_action", "preflight", detail=unhandled, approvals=approvals_needed)
+    candidates = tuple(r for r in group.runtimes if r.version == m.starting_version)
+    if not candidates and verify_existing(group, m, roots).state == "no_change":
+        for c in group.connections:
+            _verify_cli(c, roots, state)
+        return _status(group, "no_change", "verified")
+    changes = plan_changes(group, m, roots)
+    if any(Path(sys.executable).is_relative_to(r.prefix) or Path(sys.prefix) == r.prefix for r in candidates):
+        raise ValueError("run the helper with an independent Python outside the target runtime")
+    vaults = {c.vault for c in group.connections if c.vault is not None}
+    if any(v.is_relative_to(r.prefix) or r.prefix.is_relative_to(v) for v in vaults for r in candidates):
+        raise ValueError("package update overlaps a known vault")
+    if any(ch.path.is_relative_to(v) for v in vaults for ch in changes):
+        raise ValueError("component reconciliation overlaps a known vault")
+    commands = {r: _command(r, m.target, uv) for r in candidates}
+    blocked = tuple(item for r in group.runtimes if r in candidates or changes for item in locked(r, group, changes))
+    if blocked:
+        affected = ", ".join(f"{c.adapter} ({c.profile})" for c in group.connections)
+        return _status(group, "needs_action", "close-before-rerun", detail=(*blocked, f"Affected connections: {affected}"))
+    # The coordinator never rewrites registries, so do not make a second copy of
+    # their unrelated credentials. Persist preimages only for planned writes.
+    preimages = {str(ch.path): str(_backup(state, ch.path, ch.before)) if ch.before is not None else None
+                 for ch in changes}
+    # Recheck affected files and bindings before any external write. The lease
+    # serializes updaters; this also checks for changes by non-updater processes.
+    now = _same_group(inspect_existing(m, roots), group)
+    if now.resources != group.resources or now.blockers != group.blockers:
+        raise ValueError("components changed after preflight; run inspect again")
+    for change in changes:
+        if _optional(change.path) != change.before:
+            raise ValueError(f"component changed after preflight: {change.path}")
+    journals = {}
+    step = "package"
+    try:
+        for r in (group.runtimes if candidates or changes else ()):
+            journal = _journal(state, r)
+            entry = json.dumps({"prefix": str(r.prefix), "from": r.version, "target": m.target,
+                                "phase": "pending", "bindings": sorted({str(c.source) for c in group.connections}),
+                                "preimages": preimages}).encode("utf-8")
+            _atomic(journal, entry, None)
+            journals[journal] = entry
+        env = _manager_env(roots, state)
+        for r, command in commands.items():
+            rc = manager(command, env, state)
+            if rc:
+                return _status(group, "needs_action", "package", detail=(f"{r.layout} returned {rc}; package state is unknown",),
+                               recovery="Retained journal and backups; retry is not automated.")
+        after_packages = _same_group(inspect_existing(m, roots), group)
+        for r in after_packages.runtimes:
+            if any(r.prefix == old.prefix for old in candidates) and r.version != m.target:
+                raise ValueError(f"target package not verified at {r.prefix}")
+        for c in after_packages.connections:
+            # Old installed profile bytes can legitimately be stale after a package
+            # transition. Package baseline failures cannot be deferred to repair.
+            if c.runtime is None or any(i.path.is_relative_to(c.runtime.package) for i in c.blockers):
+                raise ValueError(f"package payload not verified: {c.source}")
+            _verify_cli(c, roots, state)
+        step = "components"
+        if after_packages.blockers:
+            raise ValueError("profile preflight after package replacement: " + "; ".join(
+                f"{item.code}: {item.path}" for item in after_packages.blockers))
+        for ch in changes:
+            if _optional(ch.path) != ch.before:
+                raise ValueError(f"component changed during package installation: {ch.path}")
+        rendered = [render_change(ch, m, roots) for ch in changes]
+        for ch, data in zip(changes, rendered, strict=True):
+            if data != ch.before:
+                _atomic(ch.path, data, ch.before)
+        step = "verify"
+        final = _same_group(inspect_existing(m, roots), group)
+        verified = verify_existing(final, m, roots)
+        if verified.state == "needs_action":
+            return _status(final, "needs_action", step, detail=verified.detail,
+                           recovery="Retained journal and backups; rollback was not performed.")
+        for path, entry in journals.items():
+            if _read(path) != entry:
+                raise ValueError("transaction journal changed during verification")
+            path.unlink()
+        modified = bool(candidates) or any(data != ch.before for ch, data in zip(changes, rendered, strict=True))
+        return _status(final, "installed" if modified else "no_change", "verified", restart=modified)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        return _status(group, "needs_action", step, detail=(str(exc),),
+                       recovery="Retained journal and backups; rollback was not performed; retry is not automated.")

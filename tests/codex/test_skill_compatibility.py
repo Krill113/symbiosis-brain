@@ -240,7 +240,7 @@ def test_original_ritual_steps_remain_in_order(name: str) -> None:
 @pytest.mark.parametrize(
     ("name", "digest"),
     (
-        ("brain-recall", "1beef40dae9cab20eae6e90af825a826f7bd664afa1efc8fce9fdfaedfb88012"),
+        ("brain-recall", "2a6ec4315bcc0ac5abcf0d4e3c7b7fd82e5b0ad13ada9be2c41a5441874a4128"),
         ("brain-welcome", "7e084b212435c251d83e606edd05a5b746cebae3ff065c0c8c27889e1044a002"),
     ),
 )

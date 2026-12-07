@@ -62,6 +62,13 @@ def _restore_embedder_singleton():
 
 
 @pytest.fixture(autouse=True)
+def _offline_release_checks(monkeypatch):
+    # Server tests (including their subprocesses) must never touch a real release cache.
+    monkeypatch.setenv("SYMBIOSIS_BRAIN_UPDATE_CHECK", "off")
+    monkeypatch.setenv("SESSIONNAME", "Services")  # Do not start a tray on the developer's desktop.
+
+
+@pytest.fixture(autouse=True)
 def _clean_embed_model_env(monkeypatch):
     """З3 isolation: SYMBIOSIS_BRAIN_EMBED_MODEL is a real ambient variable on
     the owner's own machine, exported PERMANENTLY in their shell to pin a

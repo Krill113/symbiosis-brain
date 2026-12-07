@@ -32,22 +32,7 @@ from symbiosis_brain import storage as storage_mod
 
 DEFAULT_VAULT = Path.home() / "symbiosis-brain-vault"
 
-SB_PERMISSIONS = [
-    "mcp__symbiosis-brain__brain_read",
-    "mcp__symbiosis-brain__brain_search",
-    "mcp__symbiosis-brain__brain_write",
-    "mcp__symbiosis-brain__brain_context",
-    "mcp__symbiosis-brain__brain_list",
-    "mcp__symbiosis-brain__brain_status",
-    "mcp__symbiosis-brain__brain_sync",
-    "mcp__symbiosis-brain__brain_append",
-    "mcp__symbiosis-brain__brain_patch",
-    "mcp__symbiosis-brain__brain_lint",
-    "mcp__symbiosis-brain__brain_rename",
-    "mcp__symbiosis-brain__brain_delete",
-    "mcp__symbiosis-brain__brain_rotate_handoffs",
-    "mcp__symbiosis-brain__brain_report",
-]
+SB_PERMISSIONS = install_lib.SB_PERMISSIONS
 
 PROMPT_TEXT = """
 Symbiosis Brain — shared memory for you and Claude. Notes live in a plain
@@ -1128,6 +1113,27 @@ def cmd_resources(args) -> int:
     return 0
 
 
+def cmd_update_status(args) -> int:
+    from dataclasses import asdict
+
+    from symbiosis_brain.update import release_status
+
+    if args.refresh:
+        worker = release_status.start_refresh(force=True)
+        if worker is not None:
+            worker.join(timeout=8)
+    status = release_status.read_release_status(release_status.current_runtime(server=False))
+    if args.json:
+        print(json.dumps(asdict(status)))
+    else:
+        print(f"Brain {status.installed_version}: {status.state}")
+        if status.available_version:
+            print(f"Latest eligible cached release: {status.available_version}")
+        if status.guide_url:
+            print(f"Update guide: {status.guide_url}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="symbiosis-brain")
     parser.add_argument("--version", action="version",
@@ -1156,6 +1162,19 @@ def build_parser() -> argparse.ArgumentParser:
     resource.add_argument("--routing", action="store_true",
                           help="Print the packaged tool-routing catalog")
     p_resources.set_defaults(func=cmd_resources)
+
+    p_status = sub.add_parser("update-status", help="Read cached release status")
+    p_status.add_argument("--json", action="store_true", help="Print machine-readable status")
+    p_status.add_argument("--refresh", action="store_true", help="Request a bounded check unless disabled")
+    p_status.set_defaults(func=cmd_update_status)
+
+    if sys.platform == "win32":
+        def open_tray(_args):
+            from symbiosis_brain.update.tray_state import start
+
+            return 0 if start() else 1
+
+        sub.add_parser("tray", help="Start or open the Windows tray companion").set_defaults(func=open_tray)
 
     p_setup = sub.add_parser("setup", help="Install a client integration")
     p_setup.add_argument("target", choices=["claude-code", "opencode"])

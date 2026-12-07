@@ -106,17 +106,10 @@ during work and use `/brain-save` explicitly before leaving.
 
 ## Update, repair, disable and remove
 
-```powershell
-uv tool upgrade symbiosis-brain
-symbiosis-brain setup opencode --vault "$HOME/symbiosis-brain-vault" --repair
-symbiosis-brain doctor opencode
-symbiosis-brain uninstall opencode
-```
+For an existing release install, follow [Updating Brain for v0.7.5](https://github.com/Krill113/symbiosis-brain/blob/v0.7.5/docs/updating-brain.md) before replacing the package. The updater stops on unverified OpenCode ownership or configuration.
 
-Repeat explicit `--config-dir` / `--node` arguments if used at installation.
-Quit OpenCode before changing its installation and restart after setup/repair.
-Use `uninstall opencode` to disable/remove this adapter; unqualified
-`uninstall` retains the existing Claude-client behavior.
+For a separate repair, use `symbiosis-brain setup opencode --vault <existing-vault> --repair`. Repeat explicit `--config-dir` / `--node` arguments if used at installation. Quit OpenCode before repairing and restart afterwards.
+Use `symbiosis-brain uninstall opencode` to disable/remove this adapter; unqualified `uninstall` retains the existing Claude-client behavior.
 
 The local `.symbiosis-brain-install` directory holds ownership, backups and
 recovery metadata. Setup, doctor and removal can recover interrupted operations;

@@ -82,6 +82,9 @@ async def test_direct_section_selection(initialized_server, tmp_vault_with_taxon
     assert first['text'].startswith('  ### Same\r\n') and not first['complete']
     pages = [first['text']]
     cursor = first['next_position']
+    error = (await read(view='section', position=cursor))[0]
+    assert 'repeat the original section selector' in error
+    assert 'section' in error and 'heading_offset + expected_revision' in error
     for change in [dict(path='wiki/other.md'), dict(view='raw'), dict(heading_offset=1),
                    dict(offset=offset), dict(offset=offset + len(b'  ### Same\r\n') + 1),
                    dict(offset=offset + len(target) + 1)]:

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.5] — 2026-12-05
+
+- Your agent can surface a compatible stable release without slowing memory requests. `update-status` shows the shared cached result; on a local Windows desktop, the tray can show it too.
+- The 0.7.4 first-hop helper verifies existing bindings, checks managed files before adjusting the package, and reports what was installed, what needs action, and which clients need a restart. It does not update in the background or restart a client.
+- Start with the [tagged 0.7.5 guide](https://github.com/Krill113/symbiosis-brain/blob/v0.7.5/docs/updating-brain.md) before replacing the package.
+
 ## [0.7.4] — 2026-12-01
 
 ### Added

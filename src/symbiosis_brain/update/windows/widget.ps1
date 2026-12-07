@@ -1,8 +1,8 @@
 param([Parameter(Mandatory=$true)][string]$Python, [Parameter(Mandatory=$true)][string]$State, [switch]$Automatic)
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$mutex = New-Object Threading.Mutex($false, "Local\SymbiosisBrainTray-$identity")
-$show = New-Object Threading.EventWaitHandle($false, [Threading.EventResetMode]::AutoReset, "Local\SymbiosisBrainShow-$identity")
+$mutex = [Threading.Mutex]::new($false, "Local\SymbiosisBrainTray-$identity")
+$show = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::AutoReset, "Local\SymbiosisBrainShow-$identity")
 $master = $false
 try {
     try { $master = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $master = $true }

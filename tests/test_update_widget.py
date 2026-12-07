@@ -266,8 +266,8 @@ def test_packaged_winforms_controls_construct_hidden_without_notifying(tmp_path)
     for checkpoint, line in (
         ('script started', "$ErrorActionPreference = 'Stop'"),
         ('resolving identity', '$identity = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value'),
-        ('creating mutex', '$mutex = New-Object'),
-        ('creating show event', '$show = New-Object'),
+        ('creating mutex', '$mutex = [Threading.Mutex]::new'),
+        ('creating show event', '$show = [Threading.EventWaitHandle]::new'),
         ('acquiring fixture mutex', 'try { $master = $mutex.WaitOne(0) }'),
         ('loading WinForms', 'Add-Type -AssemblyName System.Windows.Forms, System.Drawing'),
         ('constructing form', '$form = New-Object Windows.Forms.Form'),

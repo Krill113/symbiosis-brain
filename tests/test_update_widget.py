@@ -263,13 +263,25 @@ def test_packaged_winforms_controls_construct_hidden_without_notifying(tmp_path)
     "hidden controls OK"
     ''')
     code = code.replace('[Windows.Forms.Application]::Run()', '')
+    for checkpoint, line in (
+        ('script started', "$ErrorActionPreference = 'Stop'"),
+        ('loading WinForms', 'Add-Type -AssemblyName System.Windows.Forms, System.Drawing'),
+        ('constructing form', '$form = New-Object Windows.Forms.Form'),
+        ('checking layout', 'foreach ($dpi in 96, 120, 144, 192) {'),
+        ('disposing controls', 'if ($timer) { $timer.Dispose() }'),
+    ):
+        assert code.count(line) == 1
+        code = code.replace(line, f'[Console]::WriteLine(\'{checkpoint}\'); {line}')
     path = tmp_path / 'probe.ps1'
     path.write_text(code, encoding='utf-8')
     env = {k: os.environ[k] for k in ('SystemRoot', 'WINDIR') if k in os.environ}
     env.update({k: str(tmp_path) for k in ('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP')})
     pwsh = Path(env['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    output = subprocess.run([str(pwsh), '-NoProfile', '-NonInteractive', '-STA', '-File', str(path),
-                            '-Python', str(tmp_path / 'unused.exe'), '-State', str(tmp_path), '-Automatic'],
-                            cwd=tmp_path, env=env, encoding='utf-8', errors='replace', capture_output=True, timeout=15)
-    assert output.returncode == 0, output.stderr
+    try:
+        output = subprocess.run([str(pwsh), '-NoProfile', '-NonInteractive', '-STA', '-File', str(path),
+                                 '-Python', str(tmp_path / 'unused.exe'), '-State', str(tmp_path), '-Automatic'],
+                                cwd=tmp_path, env=env, encoding='utf-8', errors='replace', capture_output=True, timeout=15)
+    except subprocess.TimeoutExpired as exc:
+        pytest.fail(f'Hidden WinForms probe timed out: stdout={exc.stdout!r}; stderr={exc.stderr!r}', pytrace=False)
+    assert output.returncode == 0, (output.stdout, output.stderr)
     assert 'hidden controls OK' in output.stdout

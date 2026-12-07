@@ -279,11 +279,7 @@ enable it to compensate for an unverified manual setup.
 
 ## 9. Update, disable and remove deliberately
 
-Before an update record the package/client version, executable path, hook entries,
-skill hashes and backups. Install the reviewed package version, rerun
-`resources --skills` and the stdout hook renderer, compare changes, and deliberately
-merge only reviewed entries. Preserve user-edited skills/configuration and
-unrelated registrations. Recheck trust/discovery after restart.
+For an existing connection, follow [Updating Brain for v0.7.5](https://github.com/Krill113/symbiosis-brain/blob/v0.7.5/docs/updating-brain.md) before changing the package. The updater does not grant native hook trust or guess at unowned files. Recheck trust and skill discovery after the requested restart.
 
 To disable: use the native hook UI to disable the Brain hooks, then remove only
 the exact entries you added after comparing your backup. Do not restore an entire

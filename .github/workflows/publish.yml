@@ -45,7 +45,26 @@ jobs:
         run: python3 tools/changelog_section.py "${GITHUB_REF_NAME#v}" > /dev/null
 
       - name: Build wheel and sdist
-        run: uv build
+        run: |
+          uv build --wheel --out-dir dist
+          uv build --sdist --out-dir dist
+          uv build --wheel dist/*.tar.gz --out-dir rebuilt
+
+      - name: Build and verify the tagged update helper
+        run: |
+          uv run --isolated --no-project --python 3.13 --with pip -- \
+            python -I -m pip --isolated download --index-url https://pypi.org/simple \
+            --only-binary=:all: --no-deps --dest baseline 'symbiosis-brain==0.7.4'
+          uv run --no-project --python 3.13 -- python -I tools/build_update_helper.py \
+            --tag "$GITHUB_REF_NAME" --old-wheel baseline/*.whl --out release-assets \
+            --verify-wheel dist/*.whl --verify-wheel rebuilt/*.whl
+
+      - name: Upload the verified GitHub Release asset separately from PyPI files
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-helper
+          path: release-assets/*.pyz
+          if-no-files-found: error
 
       - name: Smoke-test wheel import
         run: uv run --isolated --no-project --with dist/*.whl -- python -c "import symbiosis_brain.server; print(symbiosis_brain.__version__)"
@@ -120,11 +139,18 @@ jobs:
       - name: Build release notes
         run: python3 tools/changelog_section.py "${GITHUB_REF_NAME#v}" > notes.md
 
+      - name: Download the verified update helper
+        uses: actions/download-artifact@v4
+        with:
+          name: update-helper
+          path: release-assets/
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
+            "release-assets/symbiosis-brain-update-${GITHUB_REF_NAME}.pyz" \
             --verify-tag \
             --title "$GITHUB_REF_NAME" \
             --notes-file notes.md

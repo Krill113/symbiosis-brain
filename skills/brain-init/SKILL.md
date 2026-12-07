@@ -156,7 +156,7 @@ Call `brain_list(scope=<scope>)`.
 
 Call `brain_read("<scope>/<scope>.md (legacy fallback: projects/<scope>.md)")` directly — deterministic single-file read, no ranking. The project card is the single-source-of-truth for the scope (Roadmap, Current Status, Recent decisions, Active initiatives, Handoff sections). **Keep the loaded content in working memory for Steps 4.5 and 4.6 — do not re-read.**
 
-If `brain_read` returns `Error: READ_TOO_LARGE`, the card is present, not missing. Do not run recovery or try a fallback path. Use `view=outline` to find relevant sections, then `view=section` by unique name or by `heading_offset` with `expected_revision` from the outline. If the outline is empty or unhelpful, or if needed context is in the preamble or frontmatter, read the same card with `view=raw` starting at its first bounded page. Follow `next_position` only for pages you need. Skip umbrella lookup if its metadata was not read; do not re-read the full card.
+If `brain_read` returns `Error: READ_TOO_LARGE`, the card is present, not missing. Do not run recovery or try a fallback path. Use `view=outline` to find relevant sections, then `view=section` by unique name or by `heading_offset` with `expected_revision` from the outline. If the outline is empty or unhelpful, or if needed context is in the preamble or frontmatter, read the same card with `view=raw` starting at its first bounded page. For each additional page you need, repeat the original `path`, `view`, and section selector (if any), and pass `next_position` unchanged as `position`. Skip umbrella lookup if its metadata was not read; do not re-read the full card.
 
 Budget: typically 1-3K tokens. If the card is unusually large (>15K bytes / ~4K tokens) — note it and skip the umbrella search in Step 4.5 to stay within budget.
 
@@ -206,5 +206,7 @@ Output 2-3 lines:
 - Who the user is (CRITICAL_FACTS).
 - Which project we're in (resolved scope, umbrella if any).
 - Top 1-2 things from search results (don't dump everything).
+
+After a successful Brain bootstrap and vault check, if the `brain_status` schema supports `bootstrap`, call it with `{"bootstrap": true}`. If it returns an `Update notice:` line, tell the user the version and official guide link in one short line. Do not infer a notice from ordinary status, an offline or stale result, or a guide that is not ready. Skip this optional check on older servers or on error. Do not install anything unless the user asks.
 
 Do NOT dump all loaded content.

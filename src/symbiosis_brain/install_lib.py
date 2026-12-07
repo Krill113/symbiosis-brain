@@ -301,6 +301,11 @@ def _merge_hook_event(base: list, ours: list) -> list:
 
 
 SB_STATUSLINE_MARKER = "sb-statusline"
+SB_PERMISSIONS = [
+    f"mcp__symbiosis-brain__brain_{tool}"
+    for tool in ("read", "search", "write", "context", "list", "status", "sync", "append", "patch",
+                 "lint", "rename", "delete", "rotate_handoffs", "report")
+]
 
 
 # Behavioural env defaults seeded into settings.json (values mirror the hook-code

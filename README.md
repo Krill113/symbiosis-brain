@@ -69,6 +69,10 @@ Register `symbiosis-brain serve --vault <path>` to use the memory tools. MCP reg
 
 </details>
 
+## Updating Brain
+
+Your agent can tell you when an update is available. On Windows, you can also check from the tray. To move from 0.7.4 to 0.7.5, start with the [official guide for v0.7.5](https://github.com/Krill113/symbiosis-brain/blob/v0.7.5/docs/updating-brain.md) before replacing the package.
+
 ## Your memory stays yours
 
 The vault is a folder of plain Markdown you can read, edit, back up, or open in Obsidian. Search runs locally with keyword and semantic matching; Brain doesn't need a model API key for search. The first run may download an embedding model. When Brain gives your agent a hint, that hint becomes part of the agent's context and follows your client's model settings. If you configure vault synchronization, notes can also go to the destination you choose.

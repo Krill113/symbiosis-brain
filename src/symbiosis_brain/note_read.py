@@ -74,6 +74,8 @@ def read_page(vault: Path, arguments: dict[str, Any]) -> tuple[str, str]:
     name = 'section' in arguments
     offset = 'heading_offset' in arguments
     revision_arg = 'expected_revision' in arguments
+    if view == 'section' and 'position' in arguments and not (name or offset or revision_arg):
+        raise ReadError('repeat the original section selector: section or heading_offset + expected_revision')
     if (view not in ('outline', 'section', 'raw')
             or (view == 'section' and (name == offset or offset != revision_arg))
             or (view != 'section' and (name or offset or revision_arg))):

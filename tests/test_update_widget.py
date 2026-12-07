@@ -280,7 +280,12 @@ def test_packaged_winforms_controls_construct_hidden_without_notifying(tmp_path)
     path.write_text(code, encoding='utf-8')
     env = {k: os.environ[k] for k in ('SystemRoot', 'WINDIR') if k in os.environ}
     env.update({k: str(tmp_path) for k in ('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP')})
-    pwsh = Path(env['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    system32 = Path(env['SystemRoot']) / 'System32'
+    inbox_powershell = system32 / 'WindowsPowerShell/v1.0'
+    # Keep module discovery deterministic without reading host or user modules.
+    env['PATH'] = os.pathsep.join(map(str, (system32, inbox_powershell)))
+    env['PSModulePath'] = str(inbox_powershell / 'Modules')
+    pwsh = inbox_powershell / 'powershell.exe'
     try:
         output = subprocess.run([str(pwsh), '-NoProfile', '-NonInteractive', '-STA', '-File', str(path),
                                  '-Python', str(tmp_path / 'unused.exe'), '-State', str(tmp_path), '-Automatic'],

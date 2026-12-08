@@ -276,6 +276,13 @@ def test_packaged_winforms_controls_construct_hidden_without_notifying(tmp_path)
     ):
         assert code.count(line) == 1
         code = code.replace(line, f'[Console]::WriteLine(\'{checkpoint}\'); {line}')
+    # Bypass first-use module discovery in the isolated PowerShell process.
+    code = code.replace("$ErrorActionPreference = 'Stop'", '''$ErrorActionPreference = 'Stop'
+$PSModuleAutoLoadingPreference = 'None'
+[Console]::WriteLine('importing inbox modules')
+Import-Module -Name "$PSHOME/Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1",
+                    "$PSHOME/Modules/Microsoft.PowerShell.Management/Microsoft.PowerShell.Management.psd1"
+''')
     path = tmp_path / 'probe.ps1'
     path.write_text(code, encoding='utf-8')
     env = {k: os.environ[k] for k in ('SystemRoot', 'WINDIR') if k in os.environ}

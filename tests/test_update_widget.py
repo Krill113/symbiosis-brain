@@ -204,6 +204,45 @@ def test_headless_windows_does_not_schedule_launch(monkeypatch, tmp_path):
     assert not tray.start()
 
 
+@pytest.mark.skipif(sys.platform != 'win32', reason='inbox PowerShell only')
+def test_tray_launcher_executes_powershell_script(monkeypatch, tmp_path):
+    from symbiosis_brain.update import tray_state as tray
+
+    windows = tmp_path / 'windows'
+    windows.mkdir()
+    (windows / 'widget.ps1').write_text('''
+param([string]$Python, [string]$State, [switch]$Automatic)
+$ErrorActionPreference = 'Stop'
+[IO.File]::WriteAllText([IO.Path]::Combine($State, 'sentinel.txt'), "$Python|$Automatic")
+''', encoding='ascii')
+    monkeypatch.setattr(tray, '__file__', str(tmp_path / 'tray_state.py'))
+    monkeypatch.setattr(tray, '_desktop_session', lambda: 1)
+    monkeypatch.setattr(rs, '_directory', lambda: tmp_path / 'state')
+
+    env = os.environ.copy()
+    env.update(dict.fromkeys(('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP'), str(tmp_path)))
+    popen = subprocess.Popen
+    children = []
+
+    def launch(*args, **kwargs):
+        child = popen(*args, **kwargs, env=env)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(tray.subprocess, 'Popen', launch)
+    assert tray._launch(None, automatic=True)
+    child, = children
+    try:
+        assert child.wait(timeout=15) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+    sentinel = tmp_path / 'state' / 'desktop-1' / 'sentinel.txt'
+    assert sentinel.is_file(), 'PowerShell exited without executing the script'
+    assert sentinel.read_text(encoding='utf-8') == f'{sys.executable}|True'
+
+
 @pytest.mark.skipif(sys.platform != 'win32', reason='inbox WinForms only')
 def test_packaged_winforms_controls_construct_hidden_without_notifying(tmp_path):
     from symbiosis_brain.update import tray_state as tray

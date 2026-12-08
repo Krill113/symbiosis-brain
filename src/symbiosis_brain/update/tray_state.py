@@ -265,7 +265,7 @@ def _launch(vault: Path | None, automatic: bool) -> bool:
                           "-File", str(script), "-Python", sys.executable, "-State", str(directory),
                           *(["-Automatic"] if automatic else [])], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, cwd=directory,
-                         creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+                         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
         return True
     except (OSError, KeyError, ValueError, RuntimeError):
         return False  # The independent agent channel must keep working.

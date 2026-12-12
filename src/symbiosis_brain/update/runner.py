@@ -201,6 +201,31 @@ def _verify_cli(c: Connection, roots: ProfileRoots, state: Path) -> None:
         raise ValueError(f"installed CLI --version not verified at {c.executable} (exit {result.returncode})")
 
 
+def _opencode_preimages(c: Connection) -> dict[Path, bytes | None]:
+    paths = {r.path for r in c.resources if r.path.is_relative_to(c.profile)}
+    paths.update(c.profile / name for name in ("opencode.json", "opencode.jsonc"))
+    before = {path: _optional(path) for path in paths}
+    alternate = c.profile / "tui.jsonc"
+    if before.get(alternate) is not None:
+        raise ValueError(f"OpenCode repair needs review of alternate TUI config: {alternate}")
+    return before
+
+
+def _repair_opencode(c: Connection, roots: ProfileRoots, state: Path) -> None:
+    assert c.runtime is not None and c.vault is not None and roots.node is not None
+    command = [str(c.runtime.python), "-I", "-c", "from symbiosis_brain.install_cli import main; main()",
+               "setup", "opencode", "--repair", "--config-dir", str(c.source),
+               "--vault", str(c.vault), "--node", str(roots.node)]
+    # Keep automatic legacy discovery away from the real home and project.
+    with tempfile.TemporaryDirectory(prefix="opencode-", dir=state) as isolated:
+        env = _manager_env(roots, state)
+        env.update(HOME=isolated, USERPROFILE=isolated, SYMBIOSIS_BRAIN_OPENCODE_RELEASE_REPAIR="1")
+        result = subprocess.run(command, env=env, cwd=isolated, capture_output=True, timeout=150, check=False)
+    if result.returncode:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError(f"OpenCode installer repair failed for {c.source} (exit {result.returncode}): {detail}")
+
+
 def verify_existing(group: Group, manifest: Manifest, roots: ProfileRoots | None = None) -> GroupResult:
     if roots is None:
         raise ValueError("verification needs the same bounded profile roots used for discovery")
@@ -300,6 +325,8 @@ def _apply_group(group, m, roots, state, approvals, uv, manager, locked) -> Grou
             _verify_cli(c, roots, state)
         return _status(group, "no_change", "verified")
     changes = plan_changes(group, m, roots)
+    repairs = {c.source: _opencode_preimages(c) for c in group.connections
+               if c.opencode_repair and c.disposition != "no-write"}
     if any(Path(sys.executable).is_relative_to(r.prefix) or Path(sys.prefix) == r.prefix for r in candidates):
         raise ValueError("run the helper with an independent Python outside the target runtime")
     vaults = {c.vault for c in group.connections if c.vault is not None}
@@ -308,7 +335,12 @@ def _apply_group(group, m, roots, state, approvals, uv, manager, locked) -> Grou
     if any(ch.path.is_relative_to(v) for v in vaults for ch in changes):
         raise ValueError("component reconciliation overlaps a known vault")
     commands = {r: _command(r, m.target, uv) for r in candidates}
-    blocked = tuple(item for r in group.runtimes if r in candidates or changes for item in locked(r, group, changes))
+    if any(c.profile.is_relative_to(v) or v.is_relative_to(c.profile)
+           for c in group.connections if c.source in repairs for v in vaults):
+        raise ValueError("OpenCode repair overlaps a known vault")
+    blocked = tuple(item for r in group.runtimes
+                    if r in candidates or changes or any(c.runtime == r and c.source in repairs for c in group.connections)
+                    for item in locked(r, group, changes))
     if blocked:
         affected = ", ".join(f"{c.adapter} ({c.profile})" for c in group.connections)
         return _status(group, "needs_action", "close-before-rerun", detail=(*blocked, f"Affected connections: {affected}"))
@@ -321,13 +353,16 @@ def _apply_group(group, m, roots, state, approvals, uv, manager, locked) -> Grou
     now = _same_group(inspect_existing(m, roots), group)
     if now.resources != group.resources or now.blockers != group.blockers:
         raise ValueError("components changed after preflight; run inspect again")
+    for c in now.connections:
+        if c.source in repairs and _opencode_preimages(c) != repairs[c.source]:
+            raise ValueError(f"OpenCode profile changed after preflight: {c.source}")
     for change in changes:
         if _optional(change.path) != change.before:
             raise ValueError(f"component changed after preflight: {change.path}")
     journals = {}
     step = "package"
     try:
-        for r in (group.runtimes if candidates or changes else ()):
+        for r in (group.runtimes if candidates or changes or repairs else ()):
             journal = _journal(state, r)
             entry = json.dumps({"prefix": str(r.prefix), "from": r.version, "target": m.target,
                                 "phase": "pending", "bindings": sorted({str(c.source) for c in group.connections}),
@@ -357,6 +392,13 @@ def _apply_group(group, m, roots, state, approvals, uv, manager, locked) -> Grou
         for ch in changes:
             if _optional(ch.path) != ch.before:
                 raise ValueError(f"component changed during package installation: {ch.path}")
+        for c in after_packages.connections:
+            if c.source not in repairs:
+                continue
+            if (not c.opencode_repair or c.runtime is None or c.runtime.version != m.target
+                    or _opencode_preimages(c) != repairs[c.source]):
+                raise ValueError(f"OpenCode profile changed during package installation: {c.source}")
+            _repair_opencode(c, roots, state)
         rendered = [render_change(ch, m, roots) for ch in changes]
         for ch, data in zip(changes, rendered, strict=True):
             if data != ch.before:
@@ -371,7 +413,7 @@ def _apply_group(group, m, roots, state, approvals, uv, manager, locked) -> Grou
             if _read(path) != entry:
                 raise ValueError("transaction journal changed during verification")
             path.unlink()
-        modified = bool(candidates) or any(data != ch.before for ch, data in zip(changes, rendered, strict=True))
+        modified = bool(candidates or repairs) or any(data != ch.before for ch, data in zip(changes, rendered, strict=True))
         return _status(final, "installed" if modified else "no_change", "verified", restart=modified)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         return _status(group, "needs_action", step, detail=(str(exc),),

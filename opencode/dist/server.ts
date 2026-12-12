@@ -8,6 +8,7 @@ import { createSaveCheckpoints } from './src/save-checkpoint.ts'
 import { createWorkerPool, type WorkerPool } from './src/worker-pool.ts'
 import type { BridgeResources, ContextRequest, ContextResult } from './src/protocol.ts'
 import type { Capabilities } from './src/capabilities.ts'
+import { sessionDirectory, wireV2Hooks, type V2Context } from './src/server-v2.ts'
 import { detectActiveLegacyAdapter } from './install/legacy-discovery.ts'
 
 const MODULE_ID = 'symbiosis-brain-opencode-server'
@@ -168,6 +169,7 @@ function unavailableMatcher(): ActionMatcher {
 export function createServerPlugin(factories: {
   workerPool?: typeof createWorkerPool
   actionMatcher?: typeof createActionMatcher
+  v2Tools?: (sessionId: string) => Promise<{ tools: string[]; mcp: string[] } | undefined>
 } = {}): Plugin {
   return async (input: PluginInput, rawOptions?: PluginOptions) => {
   const options = (rawOptions ?? {}) as RuntimeOptions
@@ -226,35 +228,33 @@ export function createServerPlugin(factories: {
   const capabilityFingerprints = new Map<string, { fingerprint: string; revision: number }>()
   const capabilities = async (sessionId: string, selection?: SessionSelection): Promise<Capabilities> => {
     const active = selection ?? sessionSelections.get(sessionId)
-    if (!active?.agent) return { tools: [], mcp: [], skills: [], revision: capabilityFingerprints.get(sessionId)?.revision ?? 0 }
+    const snapshot = factories.v2Tools ? await factories.v2Tools(sessionId) : undefined
+    if (factories.v2Tools && !snapshot) return { tools: [], mcp: [], skills: [], revision: 0 }
+    if (!snapshot && !active?.agent) return { tools: [], mcp: [], skills: [], revision: capabilityFingerprints.get(sessionId)?.revision ?? 0 }
     // The pinned SDK and the installed 1.19 host SDK use different generated
     // parameter envelopes; carrying both documented forms keeps the calls
     // scoped to this project on either version.
     const projectQuery = { directory: cwd, query: { directory: cwd } } as never
-    const [agentsResponse, mcpResponse, toolsResponse] = await Promise.all([
+    const legacy = snapshot ? undefined : await Promise.all([
       input.client.app.agents(projectQuery),
       input.client.mcp.status(projectQuery),
       input.client.tool.ids(projectQuery),
     ])
-    const unwrap = (value: unknown): unknown => {
-      const wrapper = value as { data?: unknown } | null
-      return wrapper && typeof wrapper === 'object' && 'data' in wrapper ? wrapper.data : value
-    }
-    const agents = unwrap(agentsResponse)
-    const mcpState = unwrap(mcpResponse)
-    const toolIds = unwrap(toolsResponse)
-    const agent = Array.isArray(agents) ? agents.find((candidate) => (candidate as { name?: string }).name === active.agent) as Record<string, unknown> | undefined : undefined
+    const agents = responseData(legacy?.[0])
+    const mcpState = responseData(legacy?.[1])
+    const toolIds = responseData(legacy?.[2])
+    const agent = Array.isArray(agents) ? agents.find((candidate) => (candidate as { name?: string }).name === active?.agent) as Record<string, unknown> | undefined : undefined
     const allTools = Array.isArray(toolIds) ? toolIds.filter((item): item is string => typeof item === 'string') : []
-    const enabledTools = enabledAgentTools(agent, allTools)
-    const mcp = mcpState && typeof mcpState === 'object' ? Object.entries(mcpState as Record<string, { status?: string }>)
+    const enabledTools = snapshot?.tools ?? enabledAgentTools(agent, allTools)
+    const mcp = snapshot?.mcp ?? (mcpState && typeof mcpState === 'object' ? Object.entries(mcpState as Record<string, { status?: string }>)
       .filter(([name, status]) => status?.status === 'connected'
         && enabledTools.some((tool) => toolBelongsToMcp(tool, name)))
-      .map(([name]) => name).sort() : []
-    const fingerprint = JSON.stringify({ enabledTools, mcp, model: active.model ?? null })
+      .map(([name]) => name).sort() : [])
+    const fingerprint = JSON.stringify({ enabledTools, mcp, model: active?.model ?? null })
     const previous = capabilityFingerprints.get(sessionId)
     const revision = previous ? previous.revision + (previous.fingerprint === fingerprint ? 0 : 1) : 1
     retainSessionValue(capabilityFingerprints, sessionId, { fingerprint, revision })
-    return { tools: enabledTools, mcp, skills: [], revision, ...(active.model ? { platform: `${active.model.providerID}/${active.model.modelID}` } : {}) }
+    return { tools: enabledTools, mcp, skills: [], revision, ...(active?.model ? { platform: `${active?.model.providerID}/${active?.model.modelID}` } : {}) }
   }
   const capabilityProvider = async (sessionId: string, hint?: SessionSelection | number): Promise<Capabilities> => {
     const selection = typeof hint === 'number' ? undefined : hint
@@ -357,5 +357,31 @@ export function createServerPlugin(factories: {
 }
 
 const server = createServerPlugin()
-export const plugin = { id: MODULE_ID, server } satisfies { id: string; server: Plugin }
+async function setup(ctx: V2Context) {
+  const snapshots = new Map<string, string[]>()
+  const hooks = await createServerPlugin({ v2Tools: async id => {
+    const tools = snapshots.get(id)
+    if (!tools) return undefined
+    const result = await ctx.mcp.list().catch(() => undefined)
+    const mcp = (result?.data ?? []).filter(({ name, status }) => status.status === 'connected'
+      && tools.some(tool => toolBelongsToMcp(tool, name.replace(/[^a-zA-Z0-9_-]/g, '_'))))
+      .map(({ name }) => name).sort()
+    return { tools, mcp }
+  } })({
+    directory: ctx.location.directory,
+    worktree: ctx.location.project.directory,
+    client: {
+      config: { get: async () => ({}) },
+      session: { get: async ({ id }: { id: string }) => {
+        const session = await ctx.session.get({ sessionID: id })
+        return { id: session.id, parentID: session.parentID, directory: sessionDirectory(session) }
+      } },
+    },
+  } as unknown as PluginInput, ctx.options)
+  return wireV2Hooks(ctx, hooks, async (request) => {
+    retainSessionValue(snapshots, request.sessionID, Object.keys(request.tools).sort())
+  })
+}
+
+export const plugin = { id: MODULE_ID, server, setup }
 export default plugin

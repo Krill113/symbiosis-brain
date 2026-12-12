@@ -12,8 +12,10 @@ not need to be installed.
   is not supported by this version.
 - Python 3.12+ with the supported Brain dependencies; `uv` can manage Python.
 - Node.js 22.6+ on PATH, or provide `--node PATH` to each management command.
-- OpenCode **1.19.0** is the tested installed host. SDK declarations are pinned
-  separately; they do not establish compatibility with arbitrary host versions.
+- The adapter supports the OpenCode v1 and v2 plugin formats. It registers one
+  plugin directory; you do not need to choose a model, pin a client version or
+  edit the plugin paths by hand. See [installed-host checks](acceptance/installed-host.md)
+  for the versions and scenarios exercised.
 - A usable Brain vault/index. The embedding model is downloaded on first use
   unless already cached. OpenCode may separately install its own pinned plugin
   dependencies on first startup; allow that normal host bootstrap or prepare its
@@ -81,6 +83,8 @@ Do not run two active recall implementations in the same project.
    connectivity. Before a working response, unknown fields are `?`; last-used
    values are labeled rather than presented as a current selection.
 
+To check automatic recall after a restart, use the same project in a fresh session. Ask about a distinctive, non-sensitive detail already in its Brain notes without including the answer or asking for a search. Check that the matching note reached the **normal request** as a Brain hint, not through a manual tool call. A visible popup is not required. A healthy MCP connection or a plausible answer alone does not prove that the hooks ran. If the client doesn't expose that evidence, report what you could verify instead.
+
 Automatic recall observes prompts and relevant actions and appends a bounded
 reference snapshot to the next applicable model request. It does not throw a
 tool error, change tool arguments or ask you to repeat the tool. Recommendations
@@ -106,7 +110,7 @@ during work and use `/brain-save` explicitly before leaving.
 
 ## Update, repair, disable and remove
 
-For an existing release install, follow [Updating Brain for v0.7.5](https://github.com/Krill113/symbiosis-brain/blob/v0.7.5/docs/updating-brain.md) before replacing the package. The updater stops on unverified OpenCode ownership or configuration.
+For an existing release install, follow [Updating Brain for v0.7.6](https://github.com/Krill113/symbiosis-brain/blob/v0.7.6/docs/updating-brain.md) before replacing the package. The updater stops on unverified OpenCode ownership or configuration.
 
 For a separate repair, use `symbiosis-brain setup opencode --vault <existing-vault> --repair`. Repeat explicit `--config-dir` / `--node` arguments if used at installation. Quit OpenCode before repairing and restart afterwards.
 Use `symbiosis-brain uninstall opencode` to disable/remove this adapter; unqualified `uninstall` retains the existing Claude-client behavior.

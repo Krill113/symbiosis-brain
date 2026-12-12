@@ -84,6 +84,27 @@ def test_old_node_is_rejected_without_launching_artifact(tmp_path, monkeypatch, 
     assert "requires Node.js" in capsys.readouterr().err
 
 
+def test_manifest_accepts_pip_bytecode_for_verified_lock_helper_only(tmp_path):
+    import importlib.util
+    import py_compile
+    import pytest
+
+    artifact, _ = _make_artifact(tmp_path)
+    helper = artifact / 'install/install_lock.py'
+    data = b'# synthetic lock helper\n'
+    helper.write_bytes(data)
+    manifest_path = artifact / 'manifest.json'
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest['files'].append({'path': 'install/install_lock.py', 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
+    manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+    cache = Path(importlib.util.cache_from_source(str(helper)))
+    py_compile.compile(str(helper), cfile=str(cache), doraise=True)
+    assert install._verify_manifest(artifact) == artifact / 'install/main.mjs'
+    cache.with_name('unexpected.pyc').write_bytes(b'unlisted')
+    with pytest.raises(ValueError, match='invalid-artifact-manifest'):
+        install._verify_manifest(artifact)
+
+
 def test_artifact_manifest_detects_tampered_payload(tmp_path):
     artifact, _ = _make_artifact(tmp_path)
     (artifact / "install" / "main.mjs").write_text("changed", encoding="utf-8")

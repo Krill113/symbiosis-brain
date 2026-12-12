@@ -1,4 +1,12 @@
-# Installed-host acceptance — OpenCode 1.19.0
+# Installed-host acceptance
+
+## 0.7.6: OpenCode 1.19.6 and 2.5.1 on Windows
+
+Both hosts loaded server and TUI plugins from the same directory tuple. A synthetic project, a disposable profile and a loopback model endpoint were used. With the Brain adapter enabled, a token present only in the synthetic vault appeared in the normal model request. The no-plugin control did not contain the token. These checks cover request delivery, not how any particular model uses the hint.
+
+The v2 shell hook does not identify a local vs. remote execution target, so Brain does not inject local vault or Python paths into that hook. MCP and automatic context do not depend on this injection. On v2 the host can discover the TUI from the server directory even if an existing CLI configuration does not import old TUI options.
+
+## Historical 0.7.1 check: OpenCode 1.19.0
 
 Checked on Windows with a synthetic vault/project and a disposable profile,
 using the built 0.7.1 wheel's package resources, not a developer package fallback.

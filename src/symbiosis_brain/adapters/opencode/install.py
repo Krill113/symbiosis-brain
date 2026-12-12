@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 from importlib.resources import files
+from importlib.util import cache_from_source
 from pathlib import Path
 
 
@@ -78,6 +79,11 @@ def _verify_manifest(artifact: Path) -> Path:
             relative_path = path.relative_to(artifact).as_posix()
             if relative_path != "manifest.json":
                 actual.add(relative_path)
+    # pip compiles the verified helper; the installer executes its .py file directly.
+    if "install/install_lock.py" in expected:
+        cache = Path(cache_from_source(str(artifact / "install/install_lock.py")))
+        if cache.is_relative_to(artifact) and not cache.is_symlink():
+            actual.discard(cache.relative_to(artifact).as_posix())
     if actual != expected:
         raise ValueError("invalid-artifact-manifest")
     return artifact / "install/main.mjs"
@@ -118,6 +124,8 @@ def _run_impl(command: str, args: argparse.Namespace) -> int:
             "skillsDir": str(skills.resolve()),
             "mcpCommand": [python, "-c", "from symbiosis_brain.install_cli import main; main()", "serve", "--vault", str(vault)],
         }
+        if getattr(args, "repair", False) and os.environ.get("SYMBIOSIS_BRAIN_OPENCODE_RELEASE_REPAIR") == "1":
+            input_data["releaseRepair"] = True
         request.update(command="install" if command == "install" else "plan", input=input_data)
     else:
         request["input"] = {"configDir": str(config_dir.resolve())}

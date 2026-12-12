@@ -138,9 +138,7 @@ def plan_changes(group: Group, m: Manifest, roots: ProfileRoots) -> tuple[Change
             add(c, settings, "claude-settings")
             add(c, instructions, "instructions", "templates/claude-md-block.md")
         elif c.adapter == "opencode":
-            # 0.7.5 does not change the OpenCode integration payload. A repair that
-            # needs edits/recovery in its JSONC/receipt is deliberately not attempted.
-            verify_opencode(c, m)
+            verify_opencode(c, m, allow_repair=True)
         elif c.adapter == "codex":
             template = m.sources.get("templates/codex/hooks.json")
             if template is None or template.old != template.target:
@@ -163,12 +161,15 @@ def plan_changes(group: Group, m: Manifest, roots: ProfileRoots) -> tuple[Change
     return tuple(changes.values())
 
 
-def verify_opencode(c: Connection, m: Manifest) -> None:
+def verify_opencode(c: Connection, m: Manifest, *, allow_repair: bool = False) -> None:
     owned = {r.path for r in c.resources if r.state == "owned"}
     commands = {c.profile / "command" / f"{name}.md" for name in ("brain-init", "brain-save", "brain-sync")}
     if not commands <= owned or not any(p.name in {"tui.json", "tui.jsonc"} for p in owned):
         raise ValueError("OpenCode needs existing installer repair; ownership of commands/TUI is incomplete")
-    if any(s.startswith("opencode/") and m.sources[s].old != m.sources[s].target for s in m.adapter_files[c.adapter]):
+    if (m.starting_version, m.target) == ("0.7.5", "0.7.6"):
+        if c.opencode_repair and not allow_repair:
+            raise ValueError(f"OpenCode still owns the previous registration: {c.source}")
+    elif any(s.startswith("opencode/") and m.sources[s].old != m.sources[s].target for s in m.adapter_files[c.adapter]):
         raise ValueError("OpenCode payload changed; no proven in-place path")
 
 

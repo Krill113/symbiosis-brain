@@ -105,7 +105,8 @@ class Connection:
     project_roots: tuple[str | Path, ...] = ()
     resources: list[Resource] = field(default_factory=list)
     blockers: list[Issue] = field(default_factory=list)
-    registered_vault: Path | None = None  # Registration evidence only, not updater ownership.
+    registered_vault: Path | None = None
+    opencode_repair: bool = False  # Registration evidence only, not updater ownership.
 
 
 @dataclass(frozen=True)
@@ -167,7 +168,7 @@ def load_manifest(path: Path) -> Manifest:
 
 
 def bundled_manifest() -> Manifest:
-    return _parse_manifest(files("symbiosis_brain").joinpath("data", "update-v0.7.5.json").read_bytes())
+    return _parse_manifest(files("symbiosis_brain").joinpath("data", "update-v0.7.6.json").read_bytes())
 
 
 def _parse_manifest(raw: bytes) -> Manifest:
@@ -814,9 +815,30 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
             plugin = config.get("plugin", [])
             package = c.runtime.package
             expected_skills = str(package / "skills")
+            contract = (m.starting_version, m.target) == ("0.7.5", "0.7.6")
+            artifact = package / "opencode"
+            server_path = artifact / "server.ts"
+            if not isinstance(plugin, list):
+                raise ValueError("invalid OpenCode plugin array")
             owned_plugin = [p for p in plugin if isinstance(p, list) and len(p) == 2
-                            and p[0] == str(package / "opencode/server.ts") and isinstance(p[1], dict)
-                            and p[1].get("adapterId") == _OWNER[:-1]]
+                            and isinstance(p[1], dict) and p[1].get("adapterId") == _OWNER[:-1]]
+            registration = owned_plugin[0][0] if len(owned_plugin) == 1 else None
+            legacy = registration == str(server_path)
+            if not legacy and (not contract or registration != str(artifact)):
+                raise ValueError("unexpected OpenCode server registration")
+            if contract:
+                if (legacy and _newer_than_target(c.runtime, m)
+                        or not legacy and c.runtime.version == m.starting_version):
+                    raise ValueError("OpenCode registration does not match the runtime generation")
+                artifacts = _mapping(receipt.get("artifacts"))
+                for key, path in (("server", server_path), ("tui", artifact / "tui.tsx")):
+                    hashes = m.sources[path.relative_to(package).as_posix()]
+                    digest = hashes.old if legacy else hashes.target
+                    if (digest is None or artifacts.get(key + "Path") != str(path)
+                            or artifacts.get(key + "Sha256") != digest):
+                        raise ValueError(f"OpenCode receipt artifact does not match the release: {path}")
+                # A target wheel can be present while the profile still owns the old entries.
+                c.opencode_repair = legacy
             if (skills.count(expected_skills) != 1 or len(owned_plugin) != 1
                     or owned_plugin[0][1].get("tools") != str(package)
                     or owned_plugin[0][1].get("python") != str(c.runtime.python)
@@ -828,6 +850,11 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
             operations = receipt["operations"]
             if not isinstance(operations, list) or not all(isinstance(op, dict) for op in operations):
                 raise ValueError("invalid receipt operations")
+            if contract and legacy:
+                allowed = {str(source), str(profile / "tui.json"),
+                           *(str(profile / "command" / f"{name}.md") for name in ("brain-init", "brain-save", "brain-sync"))}
+                if any(op.get("target") not in allowed for op in operations):
+                    raise ValueError("OpenCode receipt contains non-stock repair targets")
             for key, value in expected.items():
                 owned = [o for o in operations if o.get("kind") == "json" and o.get("target") == str(source)
                          and o.get("ownershipId") == _OWNER + key
@@ -856,14 +883,20 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
                     else:
                         _mark_owned(c, path, raw_command)
             tui_ops = [o for o in operations if o.get("ownershipId") == _OWNER + "tui"]
+            if contract and len(tui_ops) != 1:
+                raise ValueError("expected one owned OpenCode TUI registration")
             for o in tui_ops:
                 target = _abs(o.get("target"))
-                if not target.is_relative_to(profile) or target.name not in {"tui.json", "tui.jsonc"}:
+                if target not in {profile / "tui.json", profile / "tui.jsonc"}:
                     raise ValueError("unsupported OpenCode TUI target")
+                if contract and (target != profile / "tui.json" or o.get("kind") != "json"
+                                 or not isinstance(o.get("path"), list) or o["path"][:1] != ["plugin"]):
+                    raise ValueError("unsupported OpenCode TUI ownership")
                 _track(c, target)
                 raw_tui = _read(target)
                 tui = _jsonc(raw_tui, roots, profile)
-                expected_tui = [str(package / "opencode/tui.tsx"), {"adapterId": _OWNER[:-1], "enabled": True}]
+                expected_tui = [str(artifact / "tui.tsx" if legacy else artifact),
+                                {"adapterId": _OWNER[:-1], "enabled": True}]
                 plugins = tui.get("plugin", [])
                 if (o.get("afterValue") != expected_tui or not isinstance(plugins, list)
                         or plugins.count(expected_tui) != 1):

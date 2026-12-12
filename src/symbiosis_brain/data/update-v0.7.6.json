@@ -1,0 +1,430 @@
+{
+  "adapters": {
+    "claude-code": {
+      "files": [
+        "commands/brain-sync.md",
+        "hooks/brain-pre-action-trigger.sh",
+        "hooks/brain-save-marker.sh",
+        "hooks/brain-save-trigger.sh",
+        "hooks/brain-session-start.sh",
+        "hooks/brain-sync.sh",
+        "hooks/sb-base-statusline.sh",
+        "hooks/sb-export.sh",
+        "hooks/sb-hooklib.sh",
+        "hooks/sb-line.sh",
+        "hooks/sb-statusline.sh",
+        "skills/brain-autolearn/SKILL.md",
+        "skills/brain-autolearn/references/action-rule-recipe.md",
+        "skills/brain-autolearn/references/automation-recipe.md",
+        "skills/brain-backfill-gists/SKILL.md",
+        "skills/brain-init/SKILL.md",
+        "skills/brain-project-init/SKILL.md",
+        "skills/brain-recall/SKILL.md",
+        "skills/brain-save/SKILL.md",
+        "skills/brain-tools/SKILL.md",
+        "skills/brain-welcome/SKILL.md",
+        "templates/claude-md-block.md"
+      ],
+      "verify": [
+        "binding",
+        "claude-settings",
+        "claude-instructions"
+      ]
+    },
+    "codex": {
+      "files": [
+        "skills/brain-autolearn/SKILL.md",
+        "skills/brain-autolearn/references/action-rule-recipe.md",
+        "skills/brain-autolearn/references/automation-recipe.md",
+        "skills/brain-backfill-gists/SKILL.md",
+        "skills/brain-init/SKILL.md",
+        "skills/brain-project-init/SKILL.md",
+        "skills/brain-recall/SKILL.md",
+        "skills/brain-save/SKILL.md",
+        "skills/brain-tools/SKILL.md",
+        "skills/brain-welcome/SKILL.md",
+        "templates/codex/hooks.json"
+      ],
+      "verify": [
+        "binding",
+        "codex-hooks",
+        "codex-skills"
+      ]
+    },
+    "mcp": {
+      "files": [],
+      "verify": [
+        "binding"
+      ]
+    },
+    "opencode": {
+      "files": [
+        "opencode/install/cli.mjs",
+        "opencode/install/cli.ts",
+        "opencode/install/commands.mjs",
+        "opencode/install/commands.ts",
+        "opencode/install/config-edit.mjs",
+        "opencode/install/config-edit.ts",
+        "opencode/install/install_lock.py",
+        "opencode/install/legacy-discovery.mjs",
+        "opencode/install/legacy-discovery.ts",
+        "opencode/install/main.mjs",
+        "opencode/install/main.ts",
+        "opencode/install/migration.mjs",
+        "opencode/install/migration.ts",
+        "opencode/install/ownership.mjs",
+        "opencode/install/ownership.ts",
+        "opencode/manifest.json",
+        "opencode/node_modules/jsonc-parser/CHANGELOG.md",
+        "opencode/node_modules/jsonc-parser/LICENSE.md",
+        "opencode/node_modules/jsonc-parser/README.md",
+        "opencode/node_modules/jsonc-parser/SECURITY.md",
+        "opencode/node_modules/jsonc-parser/lib/esm/impl/edit.js",
+        "opencode/node_modules/jsonc-parser/lib/esm/impl/format.js",
+        "opencode/node_modules/jsonc-parser/lib/esm/impl/parser.js",
+        "opencode/node_modules/jsonc-parser/lib/esm/impl/scanner.js",
+        "opencode/node_modules/jsonc-parser/lib/esm/impl/string-intern.js",
+        "opencode/node_modules/jsonc-parser/lib/esm/main.d.ts",
+        "opencode/node_modules/jsonc-parser/lib/esm/main.js",
+        "opencode/node_modules/jsonc-parser/lib/umd/impl/edit.js",
+        "opencode/node_modules/jsonc-parser/lib/umd/impl/format.js",
+        "opencode/node_modules/jsonc-parser/lib/umd/impl/parser.js",
+        "opencode/node_modules/jsonc-parser/lib/umd/impl/scanner.js",
+        "opencode/node_modules/jsonc-parser/lib/umd/impl/string-intern.js",
+        "opencode/node_modules/jsonc-parser/lib/umd/main.d.ts",
+        "opencode/node_modules/jsonc-parser/lib/umd/main.js",
+        "opencode/node_modules/jsonc-parser/package.json",
+        "opencode/package.json",
+        "opencode/server.ts",
+        "opencode/src/action-matcher.ts",
+        "opencode/src/capabilities.ts",
+        "opencode/src/coordinator.ts",
+        "opencode/src/host-ui.ts",
+        "opencode/src/normalize.ts",
+        "opencode/src/protocol.ts",
+        "opencode/src/save-checkpoint.ts",
+        "opencode/src/server-hooks.ts",
+        "opencode/src/server-v2.ts",
+        "opencode/src/status-view.ts",
+        "opencode/src/worker-pool.ts",
+        "opencode/tui.tsx",
+        "skills/brain-autolearn/SKILL.md",
+        "skills/brain-autolearn/references/action-rule-recipe.md",
+        "skills/brain-autolearn/references/automation-recipe.md",
+        "skills/brain-backfill-gists/SKILL.md",
+        "skills/brain-init/SKILL.md",
+        "skills/brain-project-init/SKILL.md",
+        "skills/brain-recall/SKILL.md",
+        "skills/brain-save/SKILL.md",
+        "skills/brain-tools/SKILL.md",
+        "skills/brain-welcome/SKILL.md"
+      ],
+      "verify": [
+        "binding",
+        "opencode-receipt",
+        "opencode-tui",
+        "opencode-commands"
+      ]
+    }
+  },
+  "guide_url": "https://github.com/Krill113/symbiosis-brain/blob/v0.7.6/docs/updating-brain.md",
+  "layouts": [
+    "uv-tool",
+    "pip-venv"
+  ],
+  "migrations": [],
+  "old_wheel_sha256": "ccb6478cba6ec15bf91f8f46b6f920a817722de01574660d206a8b1e53f89a48",
+  "schema": 1,
+  "sources": {
+    "commands/brain-sync.md": {
+      "old": "3fa4931b036b6a5582bd294d35c0d38ba29e19e65a12452fea6cd9c32a2d4aed",
+      "target": "3fa4931b036b6a5582bd294d35c0d38ba29e19e65a12452fea6cd9c32a2d4aed"
+    },
+    "hooks/brain-pre-action-trigger.sh": {
+      "old": "92281e1a4db7bfdda6a42d417ee05015cea4eed9049c9416015cb068a1d022dd",
+      "target": "92281e1a4db7bfdda6a42d417ee05015cea4eed9049c9416015cb068a1d022dd"
+    },
+    "hooks/brain-save-marker.sh": {
+      "old": "f3a113d7e8bee97ea63b7be1d76f02293865f8496d3db40579d49558b376636f",
+      "target": "f3a113d7e8bee97ea63b7be1d76f02293865f8496d3db40579d49558b376636f"
+    },
+    "hooks/brain-save-trigger.sh": {
+      "old": "945a55868ad85aa5fc660c8d9e63a22b6b3523f2f6123b9738f2b06d0a5eafe4",
+      "target": "945a55868ad85aa5fc660c8d9e63a22b6b3523f2f6123b9738f2b06d0a5eafe4"
+    },
+    "hooks/brain-session-start.sh": {
+      "old": "ffec58d31a14bc92912fb569dd4b8e719519370bbe7374d44d2609d81b5e06dc",
+      "target": "ffec58d31a14bc92912fb569dd4b8e719519370bbe7374d44d2609d81b5e06dc"
+    },
+    "hooks/brain-sync.sh": {
+      "old": "f87143a502b6643d543cd52548b6f73fa3db15381a6dd4ce35055e96504f902e",
+      "target": "f87143a502b6643d543cd52548b6f73fa3db15381a6dd4ce35055e96504f902e"
+    },
+    "hooks/sb-base-statusline.sh": {
+      "old": "1d787cad8a1fc4db6fd8079747f482bcdcbd894660b8f8663070d61008e03520",
+      "target": "1d787cad8a1fc4db6fd8079747f482bcdcbd894660b8f8663070d61008e03520"
+    },
+    "hooks/sb-export.sh": {
+      "old": "7519653493fa346fae0b05f68c5c482459e1cf79660ca37025297741517721e9",
+      "target": "7519653493fa346fae0b05f68c5c482459e1cf79660ca37025297741517721e9"
+    },
+    "hooks/sb-hooklib.sh": {
+      "old": "2cbe8a2700545ec6cd91e75fec4162262d2951fc3e68d0b0195ebee4db6776b4",
+      "target": "2cbe8a2700545ec6cd91e75fec4162262d2951fc3e68d0b0195ebee4db6776b4"
+    },
+    "hooks/sb-line.sh": {
+      "old": "18a1e0f8bae5391627cd84c43e185f2e6033bc4d916f6ec5afac8dc244e41d45",
+      "target": "18a1e0f8bae5391627cd84c43e185f2e6033bc4d916f6ec5afac8dc244e41d45"
+    },
+    "hooks/sb-statusline.sh": {
+      "old": "bf0e26961d5cc1b4ce2274841946489b40cdb15a98a04bc1fa905a90f28b0dff",
+      "target": "bf0e26961d5cc1b4ce2274841946489b40cdb15a98a04bc1fa905a90f28b0dff"
+    },
+    "opencode/install/cli.mjs": {
+      "old": "bfa66ad38c8c12af4e62fdc1dc2ceec0724077fd7a9d80afe83732d52bcb061c",
+      "target": "097ab561ed1f2c85505fcdd04039a159658b7491dfb9bd468a381ebd354a0b62"
+    },
+    "opencode/install/cli.ts": {
+      "old": "804486f3fed1584a24640b6b187f6996d7175ad99493ff36e837433cc35741d2",
+      "target": "745473e40f1ad1abf7df891b4a28f8a4fcb859f1fe632041b2e91f257bab0470"
+    },
+    "opencode/install/commands.mjs": {
+      "old": "5beaa2afb83050bcdf2c90d972ccebd18d4b451ee96a2505e236571fc1c7f41e",
+      "target": "5beaa2afb83050bcdf2c90d972ccebd18d4b451ee96a2505e236571fc1c7f41e"
+    },
+    "opencode/install/commands.ts": {
+      "old": "2dd1c8b61e6dbddfd85d29ff44ad8f80c6f0d414325876b7f162af0f522a392c",
+      "target": "2dd1c8b61e6dbddfd85d29ff44ad8f80c6f0d414325876b7f162af0f522a392c"
+    },
+    "opencode/install/config-edit.mjs": {
+      "old": "91a7454efa1a42a587ded62608717ad520de627dc462e7fd5caa6afece058551",
+      "target": "91a7454efa1a42a587ded62608717ad520de627dc462e7fd5caa6afece058551"
+    },
+    "opencode/install/config-edit.ts": {
+      "old": "288e36631935f1c931ba6bd58c3b92a416e1c496de11c2914bc3d46da000a48d",
+      "target": "288e36631935f1c931ba6bd58c3b92a416e1c496de11c2914bc3d46da000a48d"
+    },
+    "opencode/install/install_lock.py": {
+      "old": "61da2f5f785e26bc5884790a842af979cfcb6a37614d61d8a9aaec2003088b1d",
+      "target": "61da2f5f785e26bc5884790a842af979cfcb6a37614d61d8a9aaec2003088b1d"
+    },
+    "opencode/install/legacy-discovery.mjs": {
+      "old": "cea0f8666420d3e0b7ea5528baa9d83cc106ad55b801b74a0a55b0d224895828",
+      "target": "cea0f8666420d3e0b7ea5528baa9d83cc106ad55b801b74a0a55b0d224895828"
+    },
+    "opencode/install/legacy-discovery.ts": {
+      "old": "c8af3bcf3f215cc92c43ebe3142d3ea2f31fa2066b3b57004b6f014b851e3f9f",
+      "target": "c8af3bcf3f215cc92c43ebe3142d3ea2f31fa2066b3b57004b6f014b851e3f9f"
+    },
+    "opencode/install/main.mjs": {
+      "old": "71c45729089222118e96498380d563ff7b847b3de3047a17d6e8150b39ccd913",
+      "target": "71c45729089222118e96498380d563ff7b847b3de3047a17d6e8150b39ccd913"
+    },
+    "opencode/install/main.ts": {
+      "old": "9ede0e2eda79281becb1f9493479d0cc8012df174e99272cccc0d38e139de6a3",
+      "target": "9ede0e2eda79281becb1f9493479d0cc8012df174e99272cccc0d38e139de6a3"
+    },
+    "opencode/install/migration.mjs": {
+      "old": "52630b46586f15d4f49f6b8419a70b931c264cf119a25361f6df8915ec9691b9",
+      "target": "52630b46586f15d4f49f6b8419a70b931c264cf119a25361f6df8915ec9691b9"
+    },
+    "opencode/install/migration.ts": {
+      "old": "aed2674886056773dfe14a97572d2e3b6cf3741e2795685eefe89fc55e8fca97",
+      "target": "aed2674886056773dfe14a97572d2e3b6cf3741e2795685eefe89fc55e8fca97"
+    },
+    "opencode/install/ownership.mjs": {
+      "old": "bb01e17737dd055303ed399f5c4bce329c3ec4926672a6abf4602957ae883e02",
+      "target": "bb01e17737dd055303ed399f5c4bce329c3ec4926672a6abf4602957ae883e02"
+    },
+    "opencode/install/ownership.ts": {
+      "old": "62299253ddd509f96c102404383c97441f04f52dff42ebb1d515a3a6451af987",
+      "target": "62299253ddd509f96c102404383c97441f04f52dff42ebb1d515a3a6451af987"
+    },
+    "opencode/manifest.json": {
+      "old": "576ddae21203e10116a2c034a3b61c2ea8e378c01d8b4922ecd981993c455be7",
+      "target": "2602855db2aaf6b2e6d09a4cd22875a20a465407289cea4302588e43ff6dd89f"
+    },
+    "opencode/node_modules/jsonc-parser/CHANGELOG.md": {
+      "old": "e8e1c80842a20b52dc69cba3a92ab4822a12625dd242b45300c50164432b231e",
+      "target": "e8e1c80842a20b52dc69cba3a92ab4822a12625dd242b45300c50164432b231e"
+    },
+    "opencode/node_modules/jsonc-parser/LICENSE.md": {
+      "old": "c3a24c02d678e5f0711623dcf3ab3f243b273c2633f638a1fa8e35fb7c7f8e4d",
+      "target": "c3a24c02d678e5f0711623dcf3ab3f243b273c2633f638a1fa8e35fb7c7f8e4d"
+    },
+    "opencode/node_modules/jsonc-parser/README.md": {
+      "old": "dbd5441ae6226fb80684fd71dc400e27c65bfb6e74e78e1c66e9b620bd82cd82",
+      "target": "dbd5441ae6226fb80684fd71dc400e27c65bfb6e74e78e1c66e9b620bd82cd82"
+    },
+    "opencode/node_modules/jsonc-parser/SECURITY.md": {
+      "old": "830e94b83c3b6f45ceee5609de6249b2125927f95532e68427f09c99eed5e663",
+      "target": "830e94b83c3b6f45ceee5609de6249b2125927f95532e68427f09c99eed5e663"
+    },
+    "opencode/node_modules/jsonc-parser/lib/esm/impl/edit.js": {
+      "old": "7e7bf98e740f560026df079056d3b0f5f34628124a8d34e2765fb101dde12911",
+      "target": "7e7bf98e740f560026df079056d3b0f5f34628124a8d34e2765fb101dde12911"
+    },
+    "opencode/node_modules/jsonc-parser/lib/esm/impl/format.js": {
+      "old": "e57dee56700a844b18dea11548f9ba42b17bc857bde5bcd39554af06ca95bb1f",
+      "target": "e57dee56700a844b18dea11548f9ba42b17bc857bde5bcd39554af06ca95bb1f"
+    },
+    "opencode/node_modules/jsonc-parser/lib/esm/impl/parser.js": {
+      "old": "74fae1bbebf290a04e46c5457ac5d97988146a5503ea35d9f0c4c3768acd5a26",
+      "target": "74fae1bbebf290a04e46c5457ac5d97988146a5503ea35d9f0c4c3768acd5a26"
+    },
+    "opencode/node_modules/jsonc-parser/lib/esm/impl/scanner.js": {
+      "old": "e737e1774f87ca88d85d73e3bafff688b78cac06b81c53b96c54da8b3ca86cd9",
+      "target": "e737e1774f87ca88d85d73e3bafff688b78cac06b81c53b96c54da8b3ca86cd9"
+    },
+    "opencode/node_modules/jsonc-parser/lib/esm/impl/string-intern.js": {
+      "old": "3a0aad3f56c3e0728812c7584568c0ff200bce1ca58cf40e946f01fdb54c5752",
+      "target": "3a0aad3f56c3e0728812c7584568c0ff200bce1ca58cf40e946f01fdb54c5752"
+    },
+    "opencode/node_modules/jsonc-parser/lib/esm/main.d.ts": {
+      "old": "f1d603af05e59e26aae3d9fa7bb0138e744bfbfc9f4793ddeaabe5c85da1d30f",
+      "target": "f1d603af05e59e26aae3d9fa7bb0138e744bfbfc9f4793ddeaabe5c85da1d30f"
+    },
+    "opencode/node_modules/jsonc-parser/lib/esm/main.js": {
+      "old": "72ff182105e158a1505ca3ecbf3f30359abb138a3980edaef1db7f4010ffb7dc",
+      "target": "72ff182105e158a1505ca3ecbf3f30359abb138a3980edaef1db7f4010ffb7dc"
+    },
+    "opencode/node_modules/jsonc-parser/lib/umd/impl/edit.js": {
+      "old": "9ecd115039cf7a478f223e4a9649170c7f5e8fd8016df1b267723b57553f9483",
+      "target": "9ecd115039cf7a478f223e4a9649170c7f5e8fd8016df1b267723b57553f9483"
+    },
+    "opencode/node_modules/jsonc-parser/lib/umd/impl/format.js": {
+      "old": "f9e468e436bf1014a4395b1ac70374edb918739ba90b19e6e6a22ca0214564a9",
+      "target": "f9e468e436bf1014a4395b1ac70374edb918739ba90b19e6e6a22ca0214564a9"
+    },
+    "opencode/node_modules/jsonc-parser/lib/umd/impl/parser.js": {
+      "old": "a35db1bfb9631dcba643fa42972e9ebe2a318b4de3cac239d29081577a43d688",
+      "target": "a35db1bfb9631dcba643fa42972e9ebe2a318b4de3cac239d29081577a43d688"
+    },
+    "opencode/node_modules/jsonc-parser/lib/umd/impl/scanner.js": {
+      "old": "581d82c4f1aa84b0605369c01f414fb0164ee462e03daa298cb960076a2a9e82",
+      "target": "581d82c4f1aa84b0605369c01f414fb0164ee462e03daa298cb960076a2a9e82"
+    },
+    "opencode/node_modules/jsonc-parser/lib/umd/impl/string-intern.js": {
+      "old": "e590d27909a7c132382fbf9b8c4668054ab425734c1e0789753063356826c30f",
+      "target": "e590d27909a7c132382fbf9b8c4668054ab425734c1e0789753063356826c30f"
+    },
+    "opencode/node_modules/jsonc-parser/lib/umd/main.d.ts": {
+      "old": "f1d603af05e59e26aae3d9fa7bb0138e744bfbfc9f4793ddeaabe5c85da1d30f",
+      "target": "f1d603af05e59e26aae3d9fa7bb0138e744bfbfc9f4793ddeaabe5c85da1d30f"
+    },
+    "opencode/node_modules/jsonc-parser/lib/umd/main.js": {
+      "old": "6dc132e2e792a9616688ff93d10dd671c1fbcfa3301d76bff3e81193d049337d",
+      "target": "6dc132e2e792a9616688ff93d10dd671c1fbcfa3301d76bff3e81193d049337d"
+    },
+    "opencode/node_modules/jsonc-parser/package.json": {
+      "old": "a7a9192caaac00d9330592f4fd572908bee037518128a0fc3db96d2cd652e2b5",
+      "target": "a7a9192caaac00d9330592f4fd572908bee037518128a0fc3db96d2cd652e2b5"
+    },
+    "opencode/package.json": {
+      "old": null,
+      "target": "36f3f5bf1fd939b4e21b0e470cf1b44de294dfdcd8d0bd86a34f34216d2aaf06"
+    },
+    "opencode/server.ts": {
+      "old": "558b69279cc884b81972e6ffd7b6410d918b2ab0bfdc1a133e268573e2f09ff8",
+      "target": "f870a6917730e061d4148a7c71d3ac6fc58157fd2e3f649cc8c13f8c17a8857a"
+    },
+    "opencode/src/action-matcher.ts": {
+      "old": "35952fadefbe604f31985bb59a4be2cabcf7e55992998c9bfe2418f8fa04b392",
+      "target": "35952fadefbe604f31985bb59a4be2cabcf7e55992998c9bfe2418f8fa04b392"
+    },
+    "opencode/src/capabilities.ts": {
+      "old": "442670e30e180c3bf040a75e85e56f4d9c493fa3ce728203fd68b8ea7623804f",
+      "target": "442670e30e180c3bf040a75e85e56f4d9c493fa3ce728203fd68b8ea7623804f"
+    },
+    "opencode/src/coordinator.ts": {
+      "old": "3a3ef12480b25b26569ebc81502faeb15a8ccf3b095db0042ec8546eff6f52b0",
+      "target": "3a3ef12480b25b26569ebc81502faeb15a8ccf3b095db0042ec8546eff6f52b0"
+    },
+    "opencode/src/host-ui.ts": {
+      "old": "0987a3324a192d2986ad57e3f7d994ceb7fbb9ff698074cfd9c5ba9ab03ca039",
+      "target": "0987a3324a192d2986ad57e3f7d994ceb7fbb9ff698074cfd9c5ba9ab03ca039"
+    },
+    "opencode/src/normalize.ts": {
+      "old": "54ad0e5059dbb11c77351e4590db638fc7de34fc652bb59b94c5971f245c65ad",
+      "target": "54ad0e5059dbb11c77351e4590db638fc7de34fc652bb59b94c5971f245c65ad"
+    },
+    "opencode/src/protocol.ts": {
+      "old": "c3a2448bb224c72d33967a403f6a42ace15e5c830683c856e57897d04cfa8597",
+      "target": "c3a2448bb224c72d33967a403f6a42ace15e5c830683c856e57897d04cfa8597"
+    },
+    "opencode/src/save-checkpoint.ts": {
+      "old": "ea29b3786585ef982dad5f5121f40435b8167c28fe516836ea60f5616767be47",
+      "target": "ea29b3786585ef982dad5f5121f40435b8167c28fe516836ea60f5616767be47"
+    },
+    "opencode/src/server-hooks.ts": {
+      "old": "34e3e81db0e9c85dc1574e4f33269e053f20812495f5ba42639f67fbc6e1ce33",
+      "target": "34e3e81db0e9c85dc1574e4f33269e053f20812495f5ba42639f67fbc6e1ce33"
+    },
+    "opencode/src/server-v2.ts": {
+      "old": null,
+      "target": "7406dff64267ea8e78c0f2c3ad5a06444142e924a0d60c405b3ce45be17bd58e"
+    },
+    "opencode/src/status-view.ts": {
+      "old": "befb69a3ea2b1e2c9e5e7d489e7047c82b783d31fec3e161950b7eee750b5ff3",
+      "target": "befb69a3ea2b1e2c9e5e7d489e7047c82b783d31fec3e161950b7eee750b5ff3"
+    },
+    "opencode/src/worker-pool.ts": {
+      "old": "8fabb7b782f811fa01600b68625b8186fd3d73d8ead8e00909d174a2baa0fdb7",
+      "target": "8fabb7b782f811fa01600b68625b8186fd3d73d8ead8e00909d174a2baa0fdb7"
+    },
+    "opencode/tui.tsx": {
+      "old": "0b39f5361aaaff8b67309b04fac04e8140e12745837b09029cb3a8dfc81ad35b",
+      "target": "964aada278bc12bcfbf78839bf67b466eec3dee0512ceb05526b7b9e2eaa7171"
+    },
+    "skills/brain-autolearn/SKILL.md": {
+      "old": "187e6064ba2a2f37e1bec5de57f7778c61a1be444abf66fa4e5e1f78bb575578",
+      "target": "187e6064ba2a2f37e1bec5de57f7778c61a1be444abf66fa4e5e1f78bb575578"
+    },
+    "skills/brain-autolearn/references/action-rule-recipe.md": {
+      "old": "1df268e4a5c354681518ac51baf3dc81d3677a1afd354cf0a7039e771998d22b",
+      "target": "1df268e4a5c354681518ac51baf3dc81d3677a1afd354cf0a7039e771998d22b"
+    },
+    "skills/brain-autolearn/references/automation-recipe.md": {
+      "old": "eda5b18a639fd15c9a42880ae0573797bb1fb711f8cb817bcb7a95ebfafcfe55",
+      "target": "eda5b18a639fd15c9a42880ae0573797bb1fb711f8cb817bcb7a95ebfafcfe55"
+    },
+    "skills/brain-backfill-gists/SKILL.md": {
+      "old": "a2dbbcb44007466b02e656255bf55325bfa0206e282d372ed08dd0d23203a7db",
+      "target": "a2dbbcb44007466b02e656255bf55325bfa0206e282d372ed08dd0d23203a7db"
+    },
+    "skills/brain-init/SKILL.md": {
+      "old": "2274cec45e940f04e3ab3f9d87b0415bc6ea92b60e3f56dc4e886b56415eb137",
+      "target": "23793d9d514809f5e74b92fbe29fca934ab08a3040de3d6901a6091225d07269"
+    },
+    "skills/brain-project-init/SKILL.md": {
+      "old": "b4b0dd13b90709a5dc9fb29e81864aa4570285e97f218d872e3cb6e792b1052a",
+      "target": "b4b0dd13b90709a5dc9fb29e81864aa4570285e97f218d872e3cb6e792b1052a"
+    },
+    "skills/brain-recall/SKILL.md": {
+      "old": "2a6ec4315bcc0ac5abcf0d4e3c7b7fd82e5b0ad13ada9be2c41a5441874a4128",
+      "target": "2a6ec4315bcc0ac5abcf0d4e3c7b7fd82e5b0ad13ada9be2c41a5441874a4128"
+    },
+    "skills/brain-save/SKILL.md": {
+      "old": "944bf347d445e702b966b70acc2a142c708e01062def92d9149a13c6423db88a",
+      "target": "944bf347d445e702b966b70acc2a142c708e01062def92d9149a13c6423db88a"
+    },
+    "skills/brain-tools/SKILL.md": {
+      "old": "ad2c792d9940f4f77f08f212ce3944d0c8d40cf4651316d9bbe31fc3d8c63cef",
+      "target": "ad2c792d9940f4f77f08f212ce3944d0c8d40cf4651316d9bbe31fc3d8c63cef"
+    },
+    "skills/brain-welcome/SKILL.md": {
+      "old": "7e084b212435c251d83e606edd05a5b746cebae3ff065c0c8c27889e1044a002",
+      "target": "7e084b212435c251d83e606edd05a5b746cebae3ff065c0c8c27889e1044a002"
+    },
+    "templates/claude-md-block.md": {
+      "old": "d76eb191db8f30cc730e83bccd03130308caeaf956ab7e44c78bc85c9da2c63d",
+      "target": "d76eb191db8f30cc730e83bccd03130308caeaf956ab7e44c78bc85c9da2c63d"
+    },
+    "templates/codex/hooks.json": {
+      "old": "2483e20f3d87ff3366bdd300b187be36246856fb62566a439f65b238976ee7af",
+      "target": "2483e20f3d87ff3366bdd300b187be36246856fb62566a439f65b238976ee7af"
+    }
+  },
+  "starting_version": "0.7.5",
+  "target": "0.7.6"
+}

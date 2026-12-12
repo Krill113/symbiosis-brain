@@ -4,8 +4,8 @@
   "sources": [
     {
       "path": "install/cli.ts",
-      "sha256": "804486f3fed1584a24640b6b187f6996d7175ad99493ff36e837433cc35741d2",
-      "size": 56608
+      "sha256": "745473e40f1ad1abf7df891b4a28f8a4fcb859f1fe632041b2e91f257bab0470",
+      "size": 56705
     },
     {
       "path": "install/commands.ts",
@@ -54,8 +54,8 @@
     },
     {
       "path": "server.ts",
-      "sha256": "558b69279cc884b81972e6ffd7b6410d918b2ab0bfdc1a133e268573e2f09ff8",
-      "size": 21700
+      "sha256": "f870a6917730e061d4148a7c71d3ac6fc58157fd2e3f649cc8c13f8c17a8857a",
+      "size": 22988
     },
     {
       "path": "src/action-matcher.ts",
@@ -98,6 +98,11 @@
       "size": 15141
     },
     {
+      "path": "src/server-v2.ts",
+      "sha256": "7406dff64267ea8e78c0f2c3ad5a06444142e924a0d60c405b3ce45be17bd58e",
+      "size": 5709
+    },
+    {
       "path": "src/status-view.ts",
       "sha256": "befb69a3ea2b1e2c9e5e7d489e7047c82b783d31fec3e161950b7eee750b5ff3",
       "size": 11054
@@ -109,20 +114,20 @@
     },
     {
       "path": "tui.tsx",
-      "sha256": "0b39f5361aaaff8b67309b04fac04e8140e12745837b09029cb3a8dfc81ad35b",
-      "size": 1216
+      "sha256": "964aada278bc12bcfbf78839bf67b466eec3dee0512ceb05526b7b9e2eaa7171",
+      "size": 4024
     }
   ],
   "files": [
     {
       "path": "install/cli.mjs",
-      "sha256": "bfa66ad38c8c12af4e62fdc1dc2ceec0724077fd7a9d80afe83732d52bcb061c",
-      "size": 56899
+      "sha256": "097ab561ed1f2c85505fcdd04039a159658b7491dfb9bd468a381ebd354a0b62",
+      "size": 56977
     },
     {
       "path": "install/cli.ts",
-      "sha256": "804486f3fed1584a24640b6b187f6996d7175ad99493ff36e837433cc35741d2",
-      "size": 56608
+      "sha256": "745473e40f1ad1abf7df891b4a28f8a4fcb859f1fe632041b2e91f257bab0470",
+      "size": 56705
     },
     {
       "path": "install/commands.mjs",
@@ -285,9 +290,14 @@
       "size": 1180
     },
     {
+      "path": "package.json",
+      "sha256": "36f3f5bf1fd939b4e21b0e470cf1b44de294dfdcd8d0bd86a34f34216d2aaf06",
+      "size": 164
+    },
+    {
       "path": "server.ts",
-      "sha256": "558b69279cc884b81972e6ffd7b6410d918b2ab0bfdc1a133e268573e2f09ff8",
-      "size": 21700
+      "sha256": "f870a6917730e061d4148a7c71d3ac6fc58157fd2e3f649cc8c13f8c17a8857a",
+      "size": 22988
     },
     {
       "path": "src/action-matcher.ts",
@@ -330,6 +340,11 @@
       "size": 15141
     },
     {
+      "path": "src/server-v2.ts",
+      "sha256": "7406dff64267ea8e78c0f2c3ad5a06444142e924a0d60c405b3ce45be17bd58e",
+      "size": 5709
+    },
+    {
       "path": "src/status-view.ts",
       "sha256": "befb69a3ea2b1e2c9e5e7d489e7047c82b783d31fec3e161950b7eee750b5ff3",
       "size": 11054
@@ -341,8 +356,8 @@
     },
     {
       "path": "tui.tsx",
-      "sha256": "0b39f5361aaaff8b67309b04fac04e8140e12745837b09029cb3a8dfc81ad35b",
-      "size": 1216
+      "sha256": "964aada278bc12bcfbf78839bf67b466eec3dee0512ceb05526b7b9e2eaa7171",
+      "size": 4024
     }
   ]
 }

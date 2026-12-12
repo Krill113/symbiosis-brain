@@ -8,10 +8,10 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src/symbiosis_brain"
-MANIFEST = SRC / "data/update-v0.7.5.json"
-OLD_WHEEL = "symbiosis_brain-0.7.4-py3-none-any.whl"
-# SHA-256 from the exact PyPI 0.7.4 release metadata, not a local build.
-OLD_HASH = "dd563bfcf389cbc74657e7e0ef42e0cfc7b6a1572ffe350be6755844d7384930"
+MANIFEST = SRC / "data/update-v0.7.6.json"
+OLD_WHEEL = "symbiosis_brain-0.7.5-py3-none-any.whl"
+# SHA-256 from the exact PyPI 0.7.5 release metadata, not a local build.
+OLD_HASH = "ccb6478cba6ec15bf91f8f46b6f920a817722de01574660d206a8b1e53f89a48"
 PARSER = "node_modules/jsonc-parser"
 JSONC_FILES = ("LICENSE.md", *(f"lib/umd/impl/{name}.js" for name in ("parser", "scanner", "string-intern")))
 
@@ -47,14 +47,14 @@ def target_resources() -> tuple[dict[str, bytes], dict[str, dict]]:
 
 def build_manifest(old_wheel: Path) -> bytes:
     if old_wheel.name != OLD_WHEEL or digest(old_wheel.read_bytes()) != OLD_HASH:
-        raise ValueError("not the official 0.7.4 wheel")
+        raise ValueError("not the official 0.7.5 wheel")
     targets, adapters = target_resources()
     with ZipFile(old_wheel) as z:
         old_names = set(z.namelist())
         sources = {key: {"old": digest(z.read(f"symbiosis_brain/{key}")) if f"symbiosis_brain/{key}" in old_names else None,
                          "target": digest(raw)} for key, raw in targets.items()}
-    data = {"schema": 1, "starting_version": "0.7.4", "target": "0.7.5",
-            "guide_url": "https://github.com/Krill113/symbiosis-brain/blob/v0.7.5/docs/updating-brain.md",
+    data = {"schema": 1, "starting_version": "0.7.5", "target": "0.7.6",
+            "guide_url": "https://github.com/Krill113/symbiosis-brain/blob/v0.7.6/docs/updating-brain.md",
             "layouts": ["uv-tool", "pip-venv"], "migrations": [], "old_wheel_sha256": OLD_HASH,
             "sources": sources, "adapters": adapters}
     return (json.dumps(data, indent=2, sort_keys=True) + "\n").encode()
@@ -111,7 +111,7 @@ def build_helper(out: Path) -> Path:
     members = {"__main__.py": b"from symbiosis_brain.update.inspect_cli import main\nraise SystemExit(main())\n",
                "symbiosis_brain/__init__.py": b"",
                "symbiosis_brain/update/__init__.py": (SRC / "update/__init__.py").read_bytes(),
-               "symbiosis_brain/data/update-v0.7.5.json": MANIFEST.read_bytes()}
+               "symbiosis_brain/data/update-v0.7.6.json": MANIFEST.read_bytes()}
     for path in ("update/inventory.py", "update/inspect_cli.py", "update/runner.py", "update/adapters.py",
                  "update/windows_locks.py", "install_lib.py", "adapters/__init__.py",
                  "adapters/codex/__init__.py", "adapters/codex/hook_template.py"):
@@ -142,7 +142,7 @@ def main() -> None:
             MANIFEST.write_bytes(expected)
         elif MANIFEST.read_bytes() != expected:
             parser.error("manifest differs from the verified wheel or checkout resources")
-        print("Verified official 0.7.4 managed baseline")
+        print("Verified official 0.7.5 managed baseline")
     if bool(args.tag) != bool(args.verify_wheel) or (args.tag and (not args.out or not args.old_wheel)):
         parser.error("release verification needs --tag, --verify-wheel, --old-wheel and --out")
     if args.out:

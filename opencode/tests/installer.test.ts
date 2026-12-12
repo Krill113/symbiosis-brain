@@ -278,7 +278,7 @@ for (const upgraded of [false, true]) test(`uninstall preserves a user comment a
     receipt = await applyInstall(await planInstall(input));
   }
   const installed = await readFile(tui, 'utf8');
-  const moduleSpec = JSON.stringify(join(input.artifactDir, 'tui.tsx'));
+  const moduleSpec = JSON.stringify(input.artifactDir);
   const tupleStart = installed.indexOf(moduleSpec);
   assert.notEqual(tupleStart, -1);
   const optionsStart = installed.indexOf('{', tupleStart + moduleSpec.length);
@@ -420,16 +420,16 @@ test('artifact upgrade replaces owned server and TUI modules without duplicate s
   const currentConfig = JSON.parse(await readFile(config, 'utf8'));
   const serverEntries = currentConfig.plugin.filter((entry: unknown) => Array.isArray(entry) && (entry[1] as Record<string, unknown>)?.adapterId === 'symbiosis-brain-opencode-v1');
   assert.equal(serverEntries.length, 1);
-  assert.equal(serverEntries[0][0], join(v2.artifactDir, 'server.ts'));
+  assert.equal(serverEntries[0][0], v2.artifactDir);
   const tuiConfig = JSON.parse(await readFile(join(configDir, 'tui.json'), 'utf8'));
   const tuiEntries = tuiConfig.plugin.filter((entry: unknown) => Array.isArray(entry) && (entry[1] as Record<string, unknown>)?.adapterId === 'symbiosis-brain-opencode-v1');
   assert.equal(tuiEntries.length, 1);
-  assert.equal(tuiEntries[0][0], join(v2.artifactDir, 'tui.tsx'));
+  assert.equal(tuiEntries[0][0], v2.artifactDir);
   assert.equal(currentConfig.skills.paths.filter((path: string) => path === v2Skills).length, 1);
   assert.equal(currentConfig.skills.paths.filter((path: string) => path === v1.skillsDir).length, 0);
   const doctor = await inspectInstall(configDir);
   assert.equal(doctor.status, 'installed', JSON.stringify(doctor));
-  assert.ok(receipt.operations.some((operation) => operation.afterIdentity === join(v2.artifactDir, 'server.ts')));
+  assert.ok(receipt.operations.some((operation) => operation.afterIdentity === v2.artifactDir));
   assert.ok(receipt.operations.some((operation) => operation.afterIdentity === v2Skills));
   const packagedConfigDir = join(root, 'wheel-config'); await mkdir(packagedConfigDir);
   const packagedProbe = `from symbiosis_brain.adapters.opencode.install import main; import sys,json; c=sys.argv[1]; v=sys.argv[2]; n=sys.argv[3]; results=[main(['setup','--vault',v,'--config-dir',c,'--node',n]),main(['doctor','--config-dir',c,'--node',n]),main(['uninstall','--config-dir',c,'--node',n])]; print(json.dumps(results)); sys.exit(any(results))`;

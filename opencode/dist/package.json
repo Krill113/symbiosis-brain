@@ -1,0 +1,9 @@
+{
+  "name": "symbiosis-brain-opencode-adapter",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./server": "./server.ts",
+    "./tui": "./tui.tsx"
+  }
+}

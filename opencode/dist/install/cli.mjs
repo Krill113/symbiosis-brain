@@ -395,8 +395,9 @@ export async function planInstall(input) {
         roots: [...defaultLegacyRoots(root, input.projectRoot ?? process.cwd()), ...(input.migration?.roots ?? [])],
         backupDir: join(state, 'backups'), decisions: input.migration?.decisions ?? {},
     });
-    const pluginModule = resolve(input.artifactDir, 'server.ts');
-    const tuiModule = resolve(input.artifactDir, 'tui.tsx');
+    if (input.releaseRepair && migrationPlan.items.length)
+        throw new Error('release-repair-needs-legacy-review');
+    const pluginModule = resolve(input.artifactDir);
     const plugin = Array.isArray(config.plugin) ? [...config.plugin] : [];
     const previousPluginOperation = priorOperations.find((operation) => operation.kind === 'json' && operation.path?.[0] === 'plugin' && operation.ownershipId === SERVER_OWNER);
     const previousPluginSpec = previousPluginOperation?.afterIdentity ?? previousPluginOperation?.identity;
@@ -502,7 +503,7 @@ export async function planInstall(input) {
     }
     addJsonChanges(configPath, configText, operations, desired, backupRoot);
     const projectRoot = resolve(input.projectRoot ?? process.cwd());
-    for (const projectConfigDir of [projectRoot, join(projectRoot, '.opencode')]) {
+    for (const projectConfigDir of input.releaseRepair ? [] : [projectRoot, join(projectRoot, '.opencode')]) {
         for (const name of configNames) {
             const target = join(projectConfigDir, name);
             const projectText = await readOptional(target);
@@ -538,7 +539,7 @@ export async function planInstall(input) {
     const tuiBaseText = tuiText;
     const tuiConfig = validateHostConfig(tuiText);
     const tuiPlugins = Array.isArray(tuiConfig.plugin) ? [...tuiConfig.plugin] : [];
-    const tuiSpec = tuiModule;
+    const tuiSpec = pluginModule;
     const priorTuiOperation = priorOperations.find((operation) => operation.kind === 'json' && operation.target === tuiPath && operation.path?.[0] === 'plugin' && operation.ownershipId === TUI_OWNER);
     const priorTuiSpec = priorTuiOperation?.afterIdentity ?? priorTuiOperation?.identity;
     const ownsTui = (entry) => Array.isArray(entry) && typeof entry[0] === 'string' && entry[1] && typeof entry[1] === 'object'

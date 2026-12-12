@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.6] — 2026-12-12
+
+- Fix OpenCode integration for v1 and v2: the server and TUI plugins share a directory registration and expose the entrypoints each host expects.
+- Repair owned OpenCode registrations when upgrading from 0.7.5. Keep unrelated client settings and report conflicts rather than overwriting them. Follow the [0.7.6 update guide](https://github.com/Krill113/symbiosis-brain/blob/v0.7.6/docs/updating-brain.md).
+- Accept the bytecode cache created by pip for the packaged installer helper without relaxing integrity checks for plugin files.
+
 ## [0.7.5] — 2026-12-05
 
 - Your agent can surface a compatible stable release without slowing memory requests. `update-status` shows the shared cached result; on a local Windows desktop, the tray can show it too.

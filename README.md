@@ -56,8 +56,10 @@ Please set up Symbiosis Brain
 for the app I'm using.
 Follow the official guide:
 https://github.com/Krill113/symbiosis-brain
-Tell me if I need to approve
-anything or restart the app.
+Use my existing client and profile.
+Tell me if I need to approve anything or restart.
+Check that the memory tools work and, if my client
+supports automatic hints, that a hint reaches a normal request.
 ```
 
 **Prefer to set it up yourself?** Pick your app: [Claude Code](docs/claude-code-setup.md) · [OpenCode (Windows setup)](opencode/README.md#install) · [Codex](docs/codex-quickstart.md).
@@ -71,7 +73,7 @@ Register `symbiosis-brain serve --vault <path>` to use the memory tools. MCP reg
 
 ## Updating Brain
 
-Your agent can tell you when an update is available. On Windows, you can also check from the tray. To move from 0.7.4 to 0.7.5, start with the [official guide for v0.7.5](https://github.com/Krill113/symbiosis-brain/blob/v0.7.5/docs/updating-brain.md) before replacing the package.
+Your agent can tell you when an update is available. On Windows, you can also check from the tray. To move from 0.7.5 to 0.7.6, start with the [official guide for v0.7.6](https://github.com/Krill113/symbiosis-brain/blob/v0.7.6/docs/updating-brain.md) before replacing the package.
 
 ## Your memory stays yours
 

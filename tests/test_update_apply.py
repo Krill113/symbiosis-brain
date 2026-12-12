@@ -16,6 +16,122 @@ def stub_cli_for_nonexecutables(monkeypatch):
     monkeypatch.setattr(runner, '_verify_cli', lambda *_: None, raising=False)
 
 
+@pytest.mark.parametrize('scenario', ['stock', 'package-only', 'edited', 'newer', 'wrong-receipt', 'raced'])
+def test_opencode_076_repair(tmp_path, monkeypatch, scenario):
+    from symbiosis_brain.update import runner
+    from symbiosis_brain.update.inventory import ProfileRoots, Source
+    from tests.test_update_inventory import digest, node_path, opencode
+
+    node = node_path()
+    if node is None:
+        pytest.skip('Node is needed for JSONC inventory')
+    home = tmp_path / 'home'
+    home.mkdir()
+    vault = tmp_path / 'vault'
+    vault.mkdir()
+    profile = tmp_path / 'profile'
+    python, package = runtime(tmp_path / 'runtime', '0.7.5')
+    config, state = opencode(profile, python, package, vault, package / 'other-skills')
+    unrelated = put(profile / 'plugins' / 'unrelated.ts', b'export default {}\n')
+    receipt_path = state / 'receipt.json'
+    receipt = json.loads(receipt_path.read_bytes())
+    owner = 'symbiosis-brain-opencode-v1'
+    # Exercise the parent array owned by a fresh install with no prior plugin key.
+    server = receipt['operations'][1]
+    server.update(path=['plugin'], afterValue=[server['afterValue']])
+    del server['ownershipId']
+    tui = profile / 'tui.json'
+    tui_tuple = [str(package / 'opencode/tui.tsx'), {'adapterId': owner, 'enabled': True}]
+    dump(tui, {'plugin': [tui_tuple]})
+    receipt['operations'].append({'kind': 'json', 'target': str(tui), 'path': ['plugin', 0],
+                                  'ownershipId': owner + ':tui', 'afterValue': tui_tuple})
+    receipt['targetManifest'].append(str(tui))
+    for name in ('brain-init', 'brain-save', 'brain-sync'):
+        body = 'synthetic command\n'
+        path = put(profile / 'command' / (name + '.md'), body.encode())
+        receipt['operations'].append({'kind': 'file', 'target': str(path), 'after': body})
+        receipt['targetManifest'].append(str(path))
+    payload = {'opencode/' + name: (b'old ' + name.encode(), b'new ' + name.encode())
+               for name in ('server.ts', 'tui.tsx')}
+    for path, (old, _) in payload.items():
+        put(package / path, old)
+    receipt['artifacts'] = {key + suffix: value for key, path in
+                            [('server', 'opencode/server.ts'), ('tui', 'opencode/tui.tsx')]
+                            for suffix, value in [('Path', str(package / path)), ('Sha256', digest(payload[path][0]))]}
+    dump(receipt_path, receipt)
+    m = manifest(tmp_path)
+    m = replace(m, starting_version='0.7.5', target='0.7.6',
+                sources={**m.sources, **{p: Source(digest(old), digest(new)) for p, (old, new) in payload.items()}},
+                adapter_files={**m.adapter_files, 'opencode': (SKILL, *payload)})
+    roots = ProfileRoots(home=home, opencode=(profile,), node=node)
+    calls = []
+
+    def install_package(version='0.7.6'):
+        old = package.parent / 'symbiosis_brain-0.7.5.dist-info'
+        info = old.with_name(f'symbiosis_brain-{version}.dist-info')
+        old.rename(info)
+        put(info / 'METADATA', f'Name: symbiosis-brain\nVersion: {version}\n'.encode())
+        for path, data in NEW.items():
+            put(package / path, data)
+        for path, (_, new) in payload.items():
+            put(package / path, new)
+
+    def manager(*_):
+        calls.append('package')
+        install_package()
+        if scenario == 'raced':
+            put(config, config.read_bytes() + b'\n// Concurrent change\n')
+        return 0
+
+    def repair(command, **kwargs):
+        from subprocess import CompletedProcess
+
+        calls.append('repair')
+        assert command[0:3] == [str(python), '-I', '-c']
+        assert command[4:] == ['setup', 'opencode', '--repair', '--config-dir', str(config),
+                               '--vault', str(vault), '--node', str(node)]
+        assert Path(kwargs['cwd']) != profile and kwargs['env']['HOME'] != str(home)
+        assert kwargs['env']['SYMBIOSIS_BRAIN_OPENCODE_RELEASE_REPAIR'] == '1'
+        registered = str(package / 'opencode')
+        put(config, config.read_bytes().replace(json.dumps(str(package / 'opencode/server.ts')).encode(),
+                                                json.dumps(registered).encode()))
+        tui_tuple[0] = registered
+        dump(tui, {'plugin': [tui_tuple]})
+        server['afterValue'][0][0] = registered
+        receipt['artifacts'].update(serverSha256=digest(payload['opencode/server.ts'][1]),
+                                    tuiSha256=digest(payload['opencode/tui.tsx'][1]))
+        dump(receipt_path, receipt)
+        return CompletedProcess(command, 0, stdout=b'', stderr=b'')
+
+    original_run = runner.subprocess.run
+    monkeypatch.setattr(runner.subprocess, 'run', lambda command, **kw:
+                        repair(command, **kw) if 'setup' in command else original_run(command, **kw))
+    if scenario in {'package-only', 'newer'}:
+        install_package('0.7.7' if scenario == 'newer' else '0.7.6')
+    elif scenario == 'edited':
+        put(config, config.read_bytes().replace(b'"enabled": true', b'"enabled": false', 1))
+    elif scenario == 'wrong-receipt':
+        receipt['artifacts']['serverSha256'] = 'f' * 64
+        dump(receipt_path, receipt)
+    before = snapshot(profile)
+    result = runner.update_existing(m, roots, manager=manager, locked=lambda *_: ()).groups[0]
+    if scenario in {'edited', 'newer', 'wrong-receipt', 'raced'}:
+        assert result.state == 'needs_action'
+        assert calls == (['package'] if scenario == 'raced' else [])
+        if scenario != 'raced':
+            assert snapshot(profile) == before
+    else:
+        assert result.state == 'installed', result.detail
+        assert result.clients[0].restart_required
+        assert calls == (['package', 'repair'] if scenario == 'stock' else ['repair'])
+        assert unrelated.read_bytes() == b'export default {}\n'
+        after = snapshot(profile)
+        again = runner.update_existing(m, roots, manager=manager, locked=lambda *_: ()).groups[0]
+        assert again.state == 'no_change'
+        assert snapshot(profile) == after
+        assert calls.count('repair') == 1
+
+
 def first_hop(tmp_path, *, claude=False):
     from symbiosis_brain.update.inventory import ProfileRoots
 

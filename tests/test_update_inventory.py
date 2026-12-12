@@ -558,7 +558,7 @@ def test_packaged_helper_reads_all_open_code_jsonc_roots(tmp_path):
     env.update(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
                XDG_CONFIG_HOME=str(xdg), OPENCODE_CONFIG=str(configured), OPENCODE_CONFIG_DIR=str(config_dir))
     before = snapshot(tmp_path)
-    result = subprocess.run([sys.executable, '-I', str(tmp_path / 'symbiosis-brain-update-v0.7.5.pyz'),
+    result = subprocess.run([sys.executable, '-I', str(tmp_path / 'symbiosis-brain-update-v0.7.6.pyz'),
                              'inspect', '--node', str(node), '--profile', f'opencode={explicit}'],
                             cwd=tmp_path, env=env, capture_output=True, encoding='utf-8')
     assert result.returncode == 1, result.stderr  # deliberately incomplete synthetic installed package
@@ -571,14 +571,14 @@ def test_packaged_helper_reads_all_open_code_jsonc_roots(tmp_path):
 
 
 def test_helper_manifest_contract(tmp_path):
-    artifact = tmp_path / 'symbiosis-brain-update-v0.7.5.pyz'
+    artifact = tmp_path / 'symbiosis-brain-update-v0.7.6.pyz'
     build = subprocess.run([sys.executable, '-I', str(REPO / 'tools/build_update_helper.py'), '--out', str(tmp_path)],
                            cwd=tmp_path, capture_output=True, encoding='utf-8')
     assert build.returncode == 0, build.stderr
     with zipfile.ZipFile(artifact) as z:
         assert any(p.endswith('/jsonc-parser/LICENSE.md') for p in z.namelist())
-        m = json.loads(z.read('symbiosis_brain/data/update-v0.7.5.json'))
-    assert m['old_wheel_sha256'] == 'dd563bfcf389cbc74657e7e0ef42e0cfc7b6a1572ffe350be6755844d7384930'
+        m = json.loads(z.read('symbiosis_brain/data/update-v0.7.6.json'))
+    assert m['old_wheel_sha256'] == 'ccb6478cba6ec15bf91f8f46b6f920a817722de01574660d206a8b1e53f89a48'
     assert m['sources']['skills/brain-autolearn/references/action-rule-recipe.md']['old']
     assert m['sources']['opencode/server.ts']['old']
     root = tmp_path / 'empty-home'

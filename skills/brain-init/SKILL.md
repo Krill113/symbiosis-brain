@@ -36,6 +36,16 @@ invocation for `brain-welcome` and `brain-project-init`, or read their canonical
 `SYMBIOSIS_BRAIN_OPENCODE_PYTHON`; run the latter with
 `-m symbiosis_brain.scope_cli`. Do not use `uv run --directory`.
 
+OpenCode 2 may not expose these variables to shell tools. For a known **local**
+profile, use the same local Brain MCP registration OpenCode actually loaded:
+read only its command's absolute Python executable and `--vault` value. Never
+print the whole profile or its credentials. Check that the vault matches
+`brain_status` before using it. Substitute those verified values wherever this
+ritual (including project onboarding) names the OpenCode variables; do not
+persist them in the user's environment. If the registration is ambiguous, or
+the tool runs remotely and cannot access those local paths, use only read-only
+MCP context; do not guess a vault or run local setup commands there.
+
 ### Claude Code (default)
 
 Keep the existing Claude behavior below unchanged, including its installed skills,

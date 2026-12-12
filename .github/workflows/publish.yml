@@ -54,7 +54,7 @@ jobs:
         run: |
           uv run --isolated --no-project --python 3.13 --with pip -- \
             python -I -m pip --isolated download --index-url https://pypi.org/simple \
-            --only-binary=:all: --no-deps --dest baseline 'symbiosis-brain==0.7.4'
+            --only-binary=:all: --no-deps --dest baseline 'symbiosis-brain==0.7.5'
           uv run --no-project --python 3.13 -- python -I tools/build_update_helper.py \
             --tag "$GITHUB_REF_NAME" --old-wheel baseline/*.whl --out release-assets \
             --verify-wheel dist/*.whl --verify-wheel rebuilt/*.whl

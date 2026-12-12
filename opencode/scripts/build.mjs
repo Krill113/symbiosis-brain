@@ -29,6 +29,12 @@ async function copyTree(from, to, include = () => true) {
 // Host-loaded TypeScript keeps its relative .ts imports and runtime closure intact.
 await writeFile(join(out, 'server.ts'), await readFile(join(root, 'server.ts')));
 await writeFile(join(out, 'tui.tsx'), await readFile(join(root, 'tui.tsx')));
+await writeFile(join(out, 'package.json'), `${JSON.stringify({
+  name: 'symbiosis-brain-opencode-adapter',
+  private: true,
+  type: 'module',
+  exports: { './server': './server.ts', './tui': './tui.tsx' },
+}, null, 2)}\n`);
 await copyTree(join(root, 'src'), join(out, 'src'));
 await copyTree(join(root, 'install'), join(out, 'install'), (path) => path.endsWith('.ts') || path.endsWith('.py'));
 

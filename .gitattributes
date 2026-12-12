@@ -1,5 +1,6 @@
 # Release artifact hashes require identical bytes on all platforms.
 opencode/** text eol=lf
+src/symbiosis_brain/data/update-v*.json text eol=lf
 # Vendored release assets retain their exact manifest bytes, including licenses.
 opencode/dist/** -text
 opencode/dist/node_modules/** -whitespace

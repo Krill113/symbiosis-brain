@@ -71,7 +71,9 @@ description: >
 description: >
   Save knowledge to Symbiosis Brain with quality gates and deduplication. Use when you've
   learned something important — decisions, patterns, mistakes, user preferences, research
-  findings. Also use when the user asks to remember something. SHOULD trigger proactively
+  findings. Also use when the user asks to remember something or to check whether a change
+  helped the next time a tool or workflow is actually used, or to show, change, pause,
+  resume, or stop an existing field check. SHOULD trigger proactively
   after significant work, not only when explicitly asked.
   MUST also trigger at session end or after completing large multi-step tasks —
   does a quick retrospective self-scan for dead ends, workflow improvements,
@@ -241,7 +243,7 @@ def test_original_ritual_steps_remain_in_order(name: str) -> None:
     ("name", "digest"),
     (
         ("brain-recall", "2a6ec4315bcc0ac5abcf0d4e3c7b7fd82e5b0ad13ada9be2c41a5441874a4128"),
-        ("brain-welcome", "7e084b212435c251d83e606edd05a5b746cebae3ff065c0c8c27889e1044a002"),
+        ("brain-welcome", "ec8e5c12c9df5dbc6fe1ac7f5a17a93b30e94530c04b001a621c1f483bd3facc"),
     ),
 )
 def test_skills_without_unsupported_calls_stay_byte_for_byte_canonical(

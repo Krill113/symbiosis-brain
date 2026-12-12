@@ -538,7 +538,39 @@ def test_newer_claude_requires_verified_visible_components(tmp_path, defect):
             assert any('traversal-free' in issue.detail for issue in group.blockers)
 
 
-def test_packaged_helper_reads_all_open_code_jsonc_roots(tmp_path):
+@pytest.fixture
+def packaged_helper(tmp_path):
+    from tools import build_update_helper as builder
+
+    # Exercise the zipapp without requiring a development tree to match a past release.
+    return builder._package_helper(tmp_path, builder.MANIFEST.read_bytes())
+
+
+def test_release_helper_rejects_stale_manifest(tmp_path, monkeypatch):
+    from tools import build_update_helper as builder
+
+    manifest = json.loads(builder.MANIFEST.read_bytes())
+    targets, manifest['adapters'] = builder.target_resources()
+    reminders = {f'skills/brain-save/reminders/{name}.md' for name in ('authoring', 'run')}
+    assert reminders <= targets.keys()
+    for client in ('claude-code', 'codex', 'opencode'):
+        assert reminders <= set(manifest['adapters'][client]['files'])
+    assert not manifest['adapters']['mcp']['files']
+    manifest['sources'] = {path: {'target': digest(raw)} for path, raw in targets.items()}
+    fixture = tmp_path / 'manifest.json'
+    monkeypatch.setattr(builder, 'MANIFEST', dump(fixture, manifest))
+    assert builder.build_helper(tmp_path / 'matching').is_file()
+
+    manifest['sources']['hooks/brain-sync.sh']['target'] = '0' * 64
+    dump(fixture, manifest)
+    out = tmp_path / 'stale'
+    with pytest.raises(ValueError, match='stale update manifest'):
+        builder.build_helper(out)
+
+    assert not out.exists()
+
+
+def test_packaged_helper_reads_all_open_code_jsonc_roots(tmp_path, packaged_helper):
     node = node_path()
     python, package = runtime(tmp_path / 'runtime')
     vault = tmp_path / 'vault'
@@ -552,13 +584,11 @@ def test_packaged_helper_reads_all_open_code_jsonc_roots(tmp_path):
     for directory in (home / '.config/opencode', xdg / 'opencode', config_dir, explicit):
         config, _ = opencode(directory, python, package, vault, tmp_path / 'absent')
         sources.append(config)
-    subprocess.run([sys.executable, '-I', str(REPO / 'tools/build_update_helper.py'), '--out', str(tmp_path)],
-                   cwd=tmp_path, check=True, capture_output=True)
     env = {k: os.environ[k] for k in ('SystemRoot', 'WINDIR') if k in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
                XDG_CONFIG_HOME=str(xdg), OPENCODE_CONFIG=str(configured), OPENCODE_CONFIG_DIR=str(config_dir))
     before = snapshot(tmp_path)
-    result = subprocess.run([sys.executable, '-I', str(tmp_path / 'symbiosis-brain-update-v0.7.6.pyz'),
+    result = subprocess.run([sys.executable, '-I', str(packaged_helper),
                              'inspect', '--node', str(node), '--profile', f'opencode={explicit}'],
                             cwd=tmp_path, env=env, capture_output=True, encoding='utf-8')
     assert result.returncode == 1, result.stderr  # deliberately incomplete synthetic installed package
@@ -570,12 +600,8 @@ def test_packaged_helper_reads_all_open_code_jsonc_roots(tmp_path):
     assert snapshot(tmp_path) == before
 
 
-def test_helper_manifest_contract(tmp_path):
-    artifact = tmp_path / 'symbiosis-brain-update-v0.7.6.pyz'
-    build = subprocess.run([sys.executable, '-I', str(REPO / 'tools/build_update_helper.py'), '--out', str(tmp_path)],
-                           cwd=tmp_path, capture_output=True, encoding='utf-8')
-    assert build.returncode == 0, build.stderr
-    with zipfile.ZipFile(artifact) as z:
+def test_helper_manifest_contract(tmp_path, packaged_helper):
+    with zipfile.ZipFile(packaged_helper) as z:
         assert any(p.endswith('/jsonc-parser/LICENSE.md') for p in z.namelist())
         m = json.loads(z.read('symbiosis_brain/data/update-v0.7.6.json'))
     assert m['old_wheel_sha256'] == 'ccb6478cba6ec15bf91f8f46b6f920a817722de01574660d206a8b1e53f89a48'
@@ -586,7 +612,7 @@ def test_helper_manifest_contract(tmp_path):
     before = snapshot(tmp_path)
     env = {k: os.environ[k] for k in ('SystemRoot', 'WINDIR') if k in os.environ}
     env.update(HOME=str(root), USERPROFILE=str(root), APPDATA=str(root), LOCALAPPDATA=str(root))
-    run = subprocess.run([sys.executable, '-I', str(artifact), 'inspect', '--json'], cwd=tmp_path,
+    run = subprocess.run([sys.executable, '-I', str(packaged_helper), 'inspect', '--json'], cwd=tmp_path,
                          env=env, capture_output=True, encoding='utf-8')
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout)['groups'] == []

@@ -110,14 +110,18 @@ If saving fails, report it plainly and leave the marker absent so onboarding
 can retry. A tool error may occur after the file was written: read the file
 before retrying rather than overwriting it blindly.
 
-### Step 4 — Show three useful phrases (no extra tour gate)
+### Step 4 — Show useful phrases (no extra tour gate)
 
-Explain the three actions in a few lines. Russian example:
+Explain these actions in a few lines. If the client has the field-check
+resources in `brain-save` and access to the configured memory folder, include
+one field-check example. Do not read or create a card to demonstrate it.
+Russian example:
 
 > Можно говорить обычными словами:
 > - «Запомни…» (`/brain-save`) — сохраним важное на будущее.
 > - «Что ты помнишь про…» (`/brain-recall`) — поищем в наших заметках.
 > - «Забудь…» — уберу из заметок то, что скажешь.
+> - «Когда снова воспользуемся экспортом, проверь, помогло ли исправление» — согласуем проверку, а итог я скажу, когда будем заканчивать подходящую сессию. Это не будильник.
 >
 > Например: «Запомни: отвечай кратко, без жаргона» (`/brain-save`).
 

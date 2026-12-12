@@ -581,6 +581,17 @@ def cmd_setup(args):
         "If Obsidian is missing, I will offer to install it after you restart Claude Code.\n"
         "Restart Claude Code and I will introduce myself."
     )
+    resources = Path("brain-save/reminders")
+    if all((root / resources / name).is_file()
+           for root in (_packaged_skills_dir(), skill_dir)
+           for name in ("authoring.md", "run.md")):
+        print('Field checks: after restart, verify the Brain connection and vault access. '
+              'Then try "Next time we use the exporter, check whether the fix helped." '
+              'Your agent reports at wrap-up. '
+              'Setup does not create checks. See the README: '
+              'https://github.com/Krill113/symbiosis-brain#field-checks')
+    else:
+        print("Field checks are unavailable: the installed skill resources are incomplete.")
 
 
 def _report_action_rules(vault: Path) -> int:

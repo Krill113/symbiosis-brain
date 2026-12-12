@@ -22,7 +22,9 @@ def digest(raw: bytes) -> str:
 
 def target_resources() -> tuple[dict[str, bytes], dict[str, dict]]:
     files = {f"skills/{p.relative_to(ROOT / 'skills').as_posix()}": p.read_bytes()
-             for p in (ROOT / "skills").glob("*/**/*.md") if p.name == "SKILL.md" or "references" in p.parts}
+             for p in (ROOT / "skills").glob("*/**/*.md")
+             if p.name == "SKILL.md" or "references" in p.parts
+             or p.parent == ROOT / "skills/brain-save/reminders"}
     skills = sorted(files)
     claude = [*skills, "templates/claude-md-block.md", "commands/brain-sync.md",
               *(p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "hooks").glob("*.sh")))]
@@ -102,16 +104,21 @@ def verify_release(tag: str, wheels: list[Path], helper: Path) -> None:
 
 
 def build_helper(out: Path) -> Path:
-    manifest = json.loads(MANIFEST.read_bytes())
+    manifest_bytes = MANIFEST.read_bytes()
+    manifest = json.loads(manifest_bytes)
     targets, adapters = target_resources()
     if manifest["adapters"] != adapters or {k: v["target"] for k, v in manifest["sources"].items()} != {
         k: digest(v) for k, v in targets.items()
     } or manifest["old_wheel_sha256"] != OLD_HASH:
         raise ValueError("stale update manifest")
+    return _package_helper(out, manifest_bytes)
+
+
+def _package_helper(out: Path, manifest_bytes: bytes) -> Path:
     members = {"__main__.py": b"from symbiosis_brain.update.inspect_cli import main\nraise SystemExit(main())\n",
                "symbiosis_brain/__init__.py": b"",
                "symbiosis_brain/update/__init__.py": (SRC / "update/__init__.py").read_bytes(),
-               "symbiosis_brain/data/update-v0.7.6.json": MANIFEST.read_bytes()}
+               "symbiosis_brain/data/update-v0.7.6.json": manifest_bytes}
     for path in ("update/inventory.py", "update/inspect_cli.py", "update/runner.py", "update/adapters.py",
                  "update/windows_locks.py", "install_lib.py", "adapters/__init__.py",
                  "adapters/codex/__init__.py", "adapters/codex/hook_template.py"):
@@ -119,7 +126,8 @@ def build_helper(out: Path) -> Path:
     for path in JSONC_FILES:
         members[f"symbiosis_brain/opencode/{PARSER}/{path}"] = (ROOT / "opencode/dist" / PARSER / path).read_bytes()
     out.mkdir(parents=True, exist_ok=True)
-    dest = out / f"symbiosis-brain-update-v{manifest['target']}.pyz"
+    target = json.loads(manifest_bytes)['target']
+    dest = out / f"symbiosis-brain-update-v{target}.pyz"
     with ZipFile(dest, "w") as z:
         for path, data in sorted(members.items()):
             z.writestr(ZipInfo(path), data, compress_type=ZIP_DEFLATED)

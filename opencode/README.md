@@ -57,6 +57,9 @@ The usual default is `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode`.
 
 Setup registers one server module in `opencode.json[c]`, a separate TUI module
 in `tui.json`, packaged skills through `skills.paths`, and three command files.
+For field checks in development builds, keep `brain-save` in that packaged skills
+root with its `reminders/` resources and allow access to the registered vault.
+A standalone MCP connection does not provide field checks.
 The Python interpreter, package, vault and MCP command come from the actual
 installation. The vault and package are not deleted on removal. Existing MCP
 registration must match the intended vault/runtime or be receipt-owned and

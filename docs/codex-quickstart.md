@@ -140,6 +140,10 @@ Inspect each destination before a deliberate copy of its canonical directory:
    the user's copy and resolve the conflict explicitly. Do not overwrite or
    silently install a second version.
 
+For field checks in development builds, copy the full `brain-save` directory,
+including `reminders/authoring.md` and `reminders/run.md`. The agent also needs
+filesystem access to the registered vault; copying skills alone does not grant it.
+
 Do not install a Codex-specific fork into shared `~/.agents/skills`.
 OpenCode can reference the same package's canonical directory through its native
 skill paths; it does not require a Claude installation or a second edited body.

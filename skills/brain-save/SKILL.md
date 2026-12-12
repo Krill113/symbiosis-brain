@@ -3,7 +3,9 @@ name: brain-save
 description: >
   Save knowledge to Symbiosis Brain with quality gates and deduplication. Use when you've
   learned something important — decisions, patterns, mistakes, user preferences, research
-  findings. Also use when the user asks to remember something. SHOULD trigger proactively
+  findings. Also use when the user asks to remember something or to check whether a change
+  helped the next time a tool or workflow is actually used, or to show, change, pause,
+  resume, or stop an existing field check. SHOULD trigger proactively
   after significant work, not only when explicitly asked.
   MUST also trigger at session end or after completing large multi-step tasks —
   does a quick retrospective self-scan for dead ends, workflow improvements,
@@ -53,6 +55,13 @@ Trigger proactively (don't wait for the user to ask) when:
 
 ## Procedure
 
+**Field-check requests.** When the user asks to arrange, inspect, change, pause,
+resume, or stop a check of future real use, read
+[`reminders/authoring.md`](reminders/authoring.md) relative to this installed
+skill and follow it. This is separate from saving knowledge or ending a session.
+Do not turn schedule-only requests into field checks. If the resource or
+registered vault is unavailable, say so instead of promising a check.
+
 ### Step 0: Retrospective (session end / large task completed)
 
 If triggered at session end or after a multi-step task — do a quick self-scan before Step 1:
@@ -66,6 +75,11 @@ If triggered at session end or after a multi-step task — do a quick self-scan 
 - **Session-close / parallel-session handoff?** Triggers: explicit "закрываем" / "запомни на чём остановились" / "продолжим в другом окне", or context > 70% after substantive work, or before starting parallel session in another window → update `## Handoff YYYY-MM-DD` section in `<scope>/<scope>.md (legacy fallback: projects/<scope>.md)` with 4 bullets: shipped / WIP / parked / next-step. Use `brain_append(section="Handoff YYYY-MM-DD", create_if_missing=true)` with a new labelled block of shipped / WIP / parked / next-step bullets. Same-day re-trigger → append another labelled block to the existing section; never overwrite earlier blocks or their signatures. A new date creates a new section. **After the handoff section is written**, invoke `brain_rotate_handoffs(scope=<current_scope>)` — tool автоматически переносит handoff'ы старше inline-window (2 distinct dates) в `archive/handoffs/<scope>-<date>[-<slug>].md`, no-op если ротировать нечего. Если `sections_archived > 0` — кратко сообщи пользователю «архивировано N handoff'ов». Не вызывай с `scope=None` (это для maintenance, не для brain-save).
 
 **After the scan above, invoke skill `brain-autolearn`** — repeated mistakes and repeated actions → action rules / scripts / skills / proposals, owner kept in the loop. It records its own findings through its own procedure — keep them out of this retrospective. On a clean session it must end in seconds with "nothing".
+
+**Field checks — explicit wrap-up only.** Before the early exit below, follow
+[`reminders/run.md`](reminders/run.md) once if the user is ending this session.
+A targeted save, task completion with more work planned, compaction, or handoff
+while work continues is not a wrap-up. Do not open cards in those cases.
 
 Most sessions produce 0 findings. Don't force it. If nothing stands out — skip to end.
 Each finding that passes the scan goes through Steps 1–7 as usual.

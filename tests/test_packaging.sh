@@ -25,6 +25,8 @@ for name in sorted(registered):
     shipped(f"symbiosis_brain/skills/{name}/SKILL.md")
 for ref in ("action-rule-recipe.md", "automation-recipe.md"):
     shipped(f"symbiosis_brain/skills/brain-autolearn/references/{ref}")
+for ref in ("authoring.md", "run.md"):
+    shipped(f"symbiosis_brain/skills/brain-save/reminders/{ref}")
 # Hooks and slash commands are force-included the same way skills are, and a missing
 # one is not cosmetic: cmd_setup raises on it and rolls the whole install back.
 for hook in install_cli.HOOK_FILES_SH:

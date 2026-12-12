@@ -33,6 +33,40 @@ def test_setup_with_explicit_vault_creates_structure_and_settings(tmp_path, monk
     assert "<!-- symbiosis-brain v1: global -->" in claude_md.read_text(encoding="utf-8")
 
 
+def test_setup_delivers_reminders_without_activating_them(tmp_path, monkeypatch, capsys):
+    vault = tmp_path / "vault"
+    skill_dir = tmp_path / "skills"
+    monkeypatch.setattr(install_cli, "_settings_path", lambda: tmp_path / "settings.json")
+    monkeypatch.setattr(install_cli, "_claude_md_path", lambda: tmp_path / "CLAUDE.md")
+    monkeypatch.setattr(install_cli, "_hook_dir_str", lambda: str(tmp_path / "hooks"))
+    monkeypatch.setattr(install_cli, "_skill_dir", lambda: skill_dir)
+    monkeypatch.setattr(install_cli, "_command_dir", lambda: tmp_path / "commands")
+    monkeypatch.setattr(install_cli, "_register_mcp", lambda *a, **kw: None)
+
+    root = vault / "global/files/reminders/field-checks"
+    args = type("A", (), {"vault": str(vault), "repair": False, "target": "claude-code"})()
+    install_cli.cmd_setup(args)
+    for name in ("authoring.md", "run.md"):
+        assert (skill_dir / "brain-save/reminders" / name).is_file()
+    assert not root.exists()
+    output = capsys.readouterr().out
+    assert output.count("Field checks:") == 1
+    assert "verify the Brain connection and vault access" in output
+
+    card = root / "open/export/example.md"
+    card.parent.mkdir(parents=True)
+    card.write_bytes(b"Synthetic check\n")
+    pause = root / "PAUSED"
+    pause.write_bytes(b"Keep paused\n")
+    args.repair = True
+    (skill_dir / "brain-save/reminders/run.md").unlink()
+    install_cli.cmd_setup(args)
+    assert (skill_dir / "brain-save/reminders/run.md").is_file()
+    assert card.read_bytes() == b"Synthetic check\n"
+    assert pause.read_bytes() == b"Keep paused\n"
+    assert capsys.readouterr().out.count("Field checks:") == 1
+
+
 def test_setup_idempotent(tmp_path, monkeypatch):
     vault = tmp_path / "vault"
     settings = tmp_path / "settings.json"

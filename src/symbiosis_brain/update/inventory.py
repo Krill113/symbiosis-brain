@@ -168,7 +168,7 @@ def load_manifest(path: Path) -> Manifest:
 
 
 def bundled_manifest() -> Manifest:
-    return _parse_manifest(files("symbiosis_brain").joinpath("data", "update-v0.7.6.json").read_bytes())
+    return _parse_manifest(files("symbiosis_brain").joinpath("data", "update-v0.7.7.json").read_bytes())
 
 
 def _parse_manifest(raw: bytes) -> Manifest:
@@ -815,7 +815,9 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
             plugin = config.get("plugin", [])
             package = c.runtime.package
             expected_skills = str(package / "skills")
-            contract = (m.starting_version, m.target) == ("0.7.5", "0.7.6")
+            migration = (m.starting_version, m.target) == ("0.7.5", "0.7.6")
+            same_directory = (m.starting_version, m.target) == ("0.7.6", "0.7.7")
+            contract = migration or same_directory
             artifact = package / "opencode"
             server_path = artifact / "server.ts"
             if not isinstance(plugin, list):
@@ -827,12 +829,15 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
             if not legacy and (not contract or registration != str(artifact)):
                 raise ValueError("unexpected OpenCode server registration")
             if contract:
-                if (legacy and _newer_than_target(c.runtime, m)
-                        or not legacy and c.runtime.version == m.starting_version):
+                if (legacy and (same_directory or _newer_than_target(c.runtime, m))
+                        or migration and not legacy and c.runtime.version == m.starting_version):
                     raise ValueError("OpenCode registration does not match the runtime generation")
                 artifacts = _mapping(receipt.get("artifacts"))
                 for key, path in (("server", server_path), ("tui", artifact / "tui.tsx")):
                     hashes = m.sources[path.relative_to(package).as_posix()]
+                    # A directory-to-directory update does not rewrite the receipt.
+                    if same_directory and hashes.old != hashes.target:
+                        raise ValueError(f"OpenCode receipt entrypoint needs a migration: {path}")
                     digest = hashes.old if legacy else hashes.target
                     if (digest is None or artifacts.get(key + "Path") != str(path)
                             or artifacts.get(key + "Sha256") != digest):

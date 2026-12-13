@@ -6,6 +6,12 @@ Both hosts loaded server and TUI plugins from the same directory tuple. A synthe
 
 The v2 shell hook does not identify a local vs. remote execution target, so Brain does not inject local vault or Python paths into that hook. MCP and automatic context do not depend on this injection. On v2 the host can discover the TUI from the server directory even if an existing CLI configuration does not import old TUI options.
 
+## 0.7.7 candidate: OpenCode 2.5.1 chronological context
+
+The existing system-context path remains the default. For a verified local OpenAI-compatible Chat Completions route, set `SYMBIOSIS_BRAIN_OPENCODE_STABLE_PREFIX_MODEL` in the OpenCode v2 server process environment to the exact `providerID/modelID`. Leave the installer-owned plugin tuple unchanged. The OpenCode v2.5.1 `session.context` hook receives a `Model.Ref`, not an effective protocol/endpoint; `session.model.request` can override `baseURL` only after message shaping. An unset or different identifier, including OpenCode v1, keeps the existing delivery. See the [launcher example](../README.md#stable-prompt-prefix-for-local-opencode-v2-models).
+
+With separate disposable profiles and a synthetic vault, the native v2 binary sent three turns through a loopback provider. One turn made parallel successful and failing `read` calls plus a `shell` call matched by a real Brain action rule. In the first request after those results the action hint moved from the system block to a separate advisory user-role message. The prior wire messages were unchanged; the following request replayed the hint at its original position, then withdrew it at the new input boundary. All original tool results were preserved. A second session did not receive the first session's action hint. The real coordinator also delivered matched prompt routes on the first request of the admitted turn. Changing only the matched prompt phrase and the matched shell command to near misses omitted both corresponding hints, while an unchanged second route still matched. V1 keeps the system carrier; the shared coordinator can now produce prompt-route hints there too. This proves wire delivery on the tested v2 encoder, not llama.cpp token reuse or model behavior. Capability updates, expiry, unknown route, changed history, compaction and scope change are covered in the adapter hook tests. Model/template acceptance and native lifecycle checks are separate gates.
+
 ## Historical 0.7.1 check: OpenCode 1.19.0
 
 Checked on Windows with a synthetic vault/project and a disposable profile,

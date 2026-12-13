@@ -245,6 +245,61 @@ else
   t "manual mode reports the conflict on stdout, rc 0 (rc=$RC out='$OUT')" FAIL
 fi
 
+# ── (12) the inbox accepts successive appends with different provenance ───────
+INBOX=global/projects/autolearn-inbox.md
+seed_inbox() {
+  setup_pair "$1"
+  for side in A B; do mkdir -p "$WORK/$1-$side/${INBOX%/*}"; done
+  push_from_b "$1" "$INBOX" $'---\ntype: project\nwritten_by: "base"\n---\n\n- old entry'
+  git -C "$WORK/$1-A" pull -q --ff-only
+}
+
+seed_inbox p12
+rm -f "$MARKER" "$ERRLOG"
+push_from_b p12 "$INBOX" $'---\ntype: project\nwritten_by: "remote"\n---\n\n- old entry\n\n- remote entry'
+printf '%s\n' $'---\ntype: project\nwritten_by: "local first"\n---\n\n- old entry\n\n- first local entry' > "$WORK/p12-A/$INBOX"
+git -C "$WORK/p12-A" commit -q -am 'first local append'
+printf '%s\n' $'---\ntype: project\nwritten_by: "local second"\n---\n\n- old entry\n\n- first local entry\n\n- second local entry' > "$WORK/p12-A/$INBOX"
+run_sync "$WORK/p12-A"
+merged=$(git -C "$WORK/p12.git" show "main:$INBOX")
+expected=$'---\ntype: project\nwritten_by: "local second"\n---\n\n- old entry\n\n- first local entry\n\n- second local entry\n\n- remote entry'
+if [ "$RC" = "0" ] && [ ! -e "$MARKER" ] && [ ! -e "$ERRLOG" ] &&
+   [ "$merged" = "$expected" ] && [ -z "$(git -C "$WORK/p12-A" status --porcelain)" ]; then
+  t "append-only inbox conflict -> both sides pushed without warning" PASS
+else
+  t "append-only inbox conflict -> both sides pushed without warning" FAIL
+fi
+
+# ── (13) ambiguous inbox changes are left to the owner ───────────────────────
+for edit in body metadata overlap fence; do
+  seed_inbox "p13-$edit"
+  rm -f "$MARKER" "$ERRLOG"
+  remote_note=$'---\ntype: project\nwritten_by: "remote"\n---\n\n- old entry\n\n- remote entry'
+  local_note=$'---\ntype: project\nwritten_by: "local"\n---\n\n- old entry\n\n- local entry'
+  case "$edit" in
+    body) local_note=${local_note/old entry/changed entry} ;;
+    metadata) local_note=${local_note/type: project/type: wiki} ;;
+    overlap)
+      local_note+=$'\n\n- same entry'
+      remote_note+=$'\n\n- same entry' ;;
+    fence) local_note+=$'\n\n```' ;;
+  esac
+  push_from_b "p13-$edit" "$INBOX" "$remote_note"
+  repo="$WORK/p13-$edit-A"
+  remote="$WORK/p13-$edit.git"
+  remote_before=$(git -C "$remote" rev-parse main)
+  printf '%s\n' "$local_note" > "$repo/$INBOX"
+  run_sync "$repo"
+  if [ "$RC" = "0" ] && grep -q '^stage=conflict' "$MARKER" &&
+     grep -Fq "$INBOX" "$ERRLOG" && [ -z "$(git -C "$repo" status --porcelain)" ] &&
+     [ "$(git -C "$repo" show "HEAD:$INBOX")" = "$local_note" ] &&
+     [ "$(git -C "$remote" rev-parse main)" = "$remote_before" ]; then
+    t "inbox $edit edit -> alarm names the file and preserves both branches" PASS
+  else
+    t "inbox $edit edit -> alarm names the file and preserves both branches" FAIL
+  fi
+done
+
 rm -rf "$WORK"
 
 echo ""

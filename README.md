@@ -71,13 +71,15 @@ Register `symbiosis-brain serve --vault <path>` to use the memory tools. MCP reg
 
 </details>
 
+Each adapter uses its host's context channel. When the host can deliver a new hint in time without changing earlier messages, Brain prefers that path; current guidance takes priority over prompt caching. For a local OpenCode v2 model, see [stable prompt prefix setup](opencode/README.md#stable-prompt-prefix-for-local-opencode-v2-models).
+
 ## Updating Brain
 
-Your agent can tell you when an update is available. On Windows, you can also check from the tray. To move from 0.7.5 to 0.7.6, start with the [official guide for v0.7.6](https://github.com/Krill113/symbiosis-brain/blob/v0.7.6/docs/updating-brain.md) before replacing the package.
+Your agent can tell you when an update is available. On Windows, you can also check from the tray. To move from 0.7.6 to 0.7.7, start with the [official guide for v0.7.7](https://github.com/Krill113/symbiosis-brain/blob/v0.7.7/docs/updating-brain.md) before replacing the package.
 
 ### Field checks
 
-On the development branch (not in the 0.7.6 release), ask your agent: **“Next
+Ask your agent: **“Next
 time we use the exporter, check whether the fix helped.”** Once you agree on a
 check, the agent reports what happened at the relevant session wrap-up. This is
 not a calendar reminder. Setup and repair do not create checks. Use a client

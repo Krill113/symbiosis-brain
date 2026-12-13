@@ -656,6 +656,14 @@ def _completed(payload: object, *, returncode: int = 0) -> subprocess.CompletedP
     )
 
 
+@pytest.fixture
+def without_project_override(monkeypatch: pytest.MonkeyPatch):
+    # tmp_path can be below the developer's real ~/.codex/config.toml.
+    # The project-override guard has its own test below.
+    monkeypatch.setattr(recall_module, "_project_override_present", lambda _: False)
+
+
+@pytest.mark.usefixtures("without_project_override")
 def test_routing_environment_uses_active_codex_home_and_enabled_plugin_manifest(
     tmp_path: Path,
 ):
@@ -699,6 +707,7 @@ def test_routing_environment_uses_active_codex_home_and_enabled_plugin_manifest(
     assert all(Path(call[2]) == tmp_path for call in calls)
 
 
+@pytest.mark.usefixtures("without_project_override")
 def test_disabled_plugins_do_not_contribute_skills(tmp_path: Path):
     codex_home = tmp_path / "codex"
     codex_home.mkdir()

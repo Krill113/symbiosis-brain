@@ -111,9 +111,29 @@ reference context but is not asked to save or use tools. A process closed before
 the next working request may not show a pending reminder: save useful findings
 during work and use `/brain-save` explicitly before leaving.
 
+## Stable prompt prefix for local OpenCode v2 models
+
+For an OpenAI-compatible Chat Completions model you have verified on a local
+server, set `SYMBIOSIS_BRAIN_OPENCODE_STABLE_PREFIX_MODEL` to its exact
+`providerID/modelID` in the launcher that starts the OpenCode **server**. For
+example, in PowerShell, with `local/qwen` replaced by your model selection:
+
+```powershell
+$env:SYMBIOSIS_BRAIN_OPENCODE_STABLE_PREFIX_MODEL = 'local/qwen'
+opencode --standalone
+```
+
+Restart a running server before testing; setting the variable only on a client
+that attaches to an existing server has no effect. Keep the setting in your
+launcher, not in the Brain plugin tuple, so updates and repairs do not overwrite
+it. Remove it and restart to disable. OpenCode v1, unset values, other model IDs
+and unsupported history shapes keep the existing delivery. Do not opt in for
+hosted or rerouted models: the v2 context hook does not expose the effective
+endpoint or protocol before choosing the message layout.
+
 ## Update, repair, disable and remove
 
-For an existing release install, follow [Updating Brain for v0.7.6](https://github.com/Krill113/symbiosis-brain/blob/v0.7.6/docs/updating-brain.md) before replacing the package. The updater stops on unverified OpenCode ownership or configuration.
+For an existing release install, follow [Updating Brain for v0.7.7](https://github.com/Krill113/symbiosis-brain/blob/v0.7.7/docs/updating-brain.md) before replacing the package. The updater stops on unverified OpenCode ownership or configuration.
 
 For a separate repair, use `symbiosis-brain setup opencode --vault <existing-vault> --repair`. Repeat explicit `--config-dir` / `--node` arguments if used at installation. Quit OpenCode before repairing and restart afterwards.
 Use `symbiosis-brain uninstall opencode` to disable/remove this adapter; unqualified `uninstall` retains the existing Claude-client behavior.

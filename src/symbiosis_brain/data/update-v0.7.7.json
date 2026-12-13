@@ -249,7 +249,7 @@
     },
     "opencode/manifest.json": {
       "old": "2602855db2aaf6b2e6d09a4cd22875a20a465407289cea4302588e43ff6dd89f",
-      "target": "e9348874906bde4d6aad4eeb4050dedff72d6897daffc0dead98bffdeddc6fe8"
+      "target": "3f172feef6240fb7c98eb8e0ad06e3d49515274d2ac69e57dea1972fc0a4472e"
     },
     "opencode/node_modules/jsonc-parser/CHANGELOG.md": {
       "old": "e8e1c80842a20b52dc69cba3a92ab4822a12625dd242b45300c50164432b231e",
@@ -349,7 +349,7 @@
     },
     "opencode/src/coordinator.ts": {
       "old": "3a3ef12480b25b26569ebc81502faeb15a8ccf3b095db0042ec8546eff6f52b0",
-      "target": "9a404769b4d05d5ad589c73eebb4707ee52aa799f0cec33db361adb4971fb7d1"
+      "target": "4775df45eef6d71af897ceeecf5b116f4f0806704791f177233f57724c0a1d9f"
     },
     "opencode/src/host-ui.ts": {
       "old": "0987a3324a192d2986ad57e3f7d994ceb7fbb9ff698074cfd9c5ba9ab03ca039",
@@ -369,11 +369,11 @@
     },
     "opencode/src/server-hooks.ts": {
       "old": "34e3e81db0e9c85dc1574e4f33269e053f20812495f5ba42639f67fbc6e1ce33",
-      "target": "2e30233e4facab4faa9bcb359a453d7807e5f8b8a4d2aba5219a7d4f9866031d"
+      "target": "3ecc5f5981fcafc2b025cc38adc34e3e397e0ff4d36191033baa8f16cb6369fc"
     },
     "opencode/src/server-v2.ts": {
       "old": "7406dff64267ea8e78c0f2c3ad5a06444142e924a0d60c405b3ce45be17bd58e",
-      "target": "789318ea021bfa78f6b3fede0efc694a12b1215264e0b9e6d1242640fa82f5ec"
+      "target": "6ae0b8b98bc148fa349f77d1276da48d38de80f9d89a59f67102f627a03f183a"
     },
     "opencode/src/status-view.ts": {
       "old": "befb69a3ea2b1e2c9e5e7d489e7047c82b783d31fec3e161950b7eee750b5ff3",

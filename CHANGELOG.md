@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.7] — 2026-12-13
+
+- OpenCode now matches tool suggestions against the current user request instead of sending the matcher an empty query.
+- OpenCode v2 can keep earlier messages unchanged when a new action hint arrives on a verified local Chat Completions route. Existing delivery stays available when history cannot be safely reused. See the [OpenCode setup guide](opencode/README.md).
+- At session close, an agent can report whether a change helped when the relevant workflow was actually used. Draft judgment rules are checked on both a recurrence and a similar case where the rule should not apply.
+- Vault sync can reconcile independent additions to the learning inbox without asking you to merge them. Edits to existing entries and ambiguous conflicts still require review.
+- The Windows update companion now uses the project's brain icon in the notification area.
+- Upgrade from 0.7.6 with the [tagged update guide](https://github.com/Krill113/symbiosis-brain/blob/v0.7.7/docs/updating-brain.md).
+
 ## [0.7.6] — 2026-12-12
 
 - Fix OpenCode integration for v1 and v2: the server and TUI plugins share a directory registration and expose the entrypoints each host expects.

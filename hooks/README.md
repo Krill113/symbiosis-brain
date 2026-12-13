@@ -16,7 +16,7 @@ helper produces silence and exit 0, never a blocked tool call or a blocked promp
 | **brain-save-trigger.sh** | Stop / PreCompact / UserPromptSubmit | Proactive brain-save reminders + active recall + rules roster (mode arg selects behavior) |
 | **brain-pre-action-trigger.sh** | PreToolUse (`Task\|Agent\|Edit\|Write\|MultiEdit\|NotebookEdit\|Bash\|PowerShell`) | Inject `[recall: N hits]`, `[action-rule …]` and route hints before a tool runs; runs from `$SYMBIOSIS_BRAIN_TOOLS` |
 | **brain-save-marker.sh** | PostToolUse (`brain_write\|brain_append\|brain_patch`) | Record the current context % as the last-save baseline for the Stop-hook delta-guard |
-| **brain-sync.sh** | SessionEnd | Commit the vault, `pull --rebase --autostash`, push; leave an alarm marker instead of resolving a conflict |
+| **brain-sync.sh** | SessionEnd | Commit, rebase, and push the vault; combine simple inbox appends and flag other conflicts |
 | **sb-statusline.sh** | statusLine | Wrapper: exports the data bridges, then renders row 1 (yours or ours) and row 2 (Symbiosis Brain state) |
 | **sb-hooklib.sh** | *(sourced)* | `sb_tmp_dir` / `sb_session_id` — the fork-free parser sourced by `brain-session-start.sh`, `brain-save-marker.sh` and the three status-line scripts (`brain-save-trigger.sh` / `brain-pre-action-trigger.sh` still parse with grep+sed) |
 | **sb-export.sh** | *(sourced)* | The single export point for the three status-line bridges |
@@ -145,16 +145,20 @@ read across sessions. Context/state and rate-limit bridges remain unchanged.
 which is why the SessionEnd hook is registered with a 40s budget. The script always
 exits 0 — a failing sync must never hold the session hostage.
 
+If the sync's rebase stops only on `global/projects/autolearn-inbox.md`, the hook
+keeps both appends when the two versions leave the previous text and metadata
+unchanged (except for the one-line `written_by` stamp). Successful recovery does
+not raise an alarm. For other conflicts, the hook aborts its own rebase and raises
+an alarm, leaving both histories intact.
+
 Failures leave two artifacts under `SB_TMP`:
 
-- `brain-sync-errors.log` — appended: `<ISO8601> mode=<auto|manual> stage=<pull|push|conflict>`
-  followed by `git status -sb | head -5`;
+- `brain-sync-errors.log` — timestamp, mode, stage (`pull`, `push` or `conflict`),
+  conflicting paths if known, and a short Git status;
 - `brain-sync-failed` — exactly one line: `stage=<pull|push|conflict> at=<ISO8601>`.
 
-A conflict is never resolved automatically: the rebase is aborted, the tree is left
-clean, and the marker is raised. The marker is shown in two places — a banner from
-`brain-session-start.sh` at the next session start, and ` ⚠️sync:<stage>` at the end of
-status row 2. A successful sync removes it.
+The marker is shown by `brain-session-start.sh` at the next session start and as
+` ⚠️sync:<stage>` in the status line. A successful sync removes it.
 
 `log.md` is the one file merged with `merge=union` (seeded into the vault's
 `.gitattributes` at setup) — an append-only journal has no real conflicts.

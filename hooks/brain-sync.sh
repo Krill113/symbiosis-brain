@@ -44,13 +44,79 @@ cd "$VAULT" 2>/dev/null || exit 0
 git remote get-url origin >/dev/null 2>&1 || exit 0
 
 STAGE=""
+CONFLICTS=""
+INBOX=global/projects/autolearn-inbox.md
 
 rebase_in_progress() {
   [ -d "$(git rev-parse --git-path rebase-merge 2>/dev/null)" ] || \
   [ -d "$(git rev-parse --git-path rebase-apply 2>/dev/null)" ]
 }
 
-# The alarm: one line appended to the log, exactly one line in the marker, and a word
+# Read a stage verbatim; mask only the single-line provenance scalar in frontmatter.
+read_inbox_stage() {
+  local raw rest field=$'\nwritten_by: ' pattern
+  pattern="$field"'("[^"\\[:cntrl:]]*")'$'\n'
+  if IFS= read -r -d '' raw < "$1"; then return 1; fi  # NUL is not text
+  [[ $raw == "$OPEN"*"$CLOSE"* ]] || return 1
+  rest=${raw#"$OPEN"}
+  header=$'\n'${rest%%"$CLOSE"*}$'\n'
+  body=${rest#*"$CLOSE"}
+  original_header=$OPEN${rest%%"$CLOSE"*}$CLOSE
+  stamp=""
+  if [[ $header =~ $pattern ]]; then
+    stamp=${BASH_REMATCH[1]}
+    local stamp_line="$field$stamp"$'\n'
+    [[ ${header%%"$stamp_line"*} != *$'\nwritten_by:'* &&
+       $'\n'${header#*"$stamp_line"} != *$'\nwritten_by:'* ]] || return 1
+    header=${header/"$stamp_line"/"$field"$'\n'}
+  fi
+}
+
+resolve_inbox_append() (
+  local OPEN=$'---\n' CLOSE=$'\n---\n'
+  local header body original_header stamp base_header base_body base_stamp
+  local upstream_header upstream_tail local_tail index_entries entry stage
+  local blob="$SYNC_LOCK/inbox-blob" merged="$SYNC_LOCK/inbox-merged"
+  trap 'rm -f -- "$blob" "$merged"' EXIT
+
+  # Only an ordinary three-stage content conflict, not a deletion or a mode change.
+  [ "$CONFLICTS" = "$INBOX" ] && [ -f "$INBOX" ] && [ ! -L "$INBOX" ] || return 1
+  index_entries=$(git ls-files --unmerged -- "$INBOX") || return 1
+  while IFS= read -r entry; do
+    [[ $entry == '100644 '* ]] || return 1
+  done <<< "$index_entries"
+  for stage in 1 2 3; do
+    git show ":$stage:$INBOX" > "$blob" && read_inbox_stage "$blob" || return 1
+    if [ "$stage" = 1 ]; then
+      base_header=$header base_body=$body base_stamp=$stamp
+      [[ $base_body == *$'\n' ]] || return 1
+    else
+      [[ $header == "$base_header" && $body == "$base_body"* &&
+         $body != "$base_body" && $body == *$'\n' ]] || return 1
+      if [ "$stage" = 2 ]; then
+        upstream_header=$original_header upstream_tail=${body#"$base_body"}
+      fi
+    fi
+  done
+
+  local_tail=${body#"$base_body"}
+  [[ $local_tail == $'\n'* && $upstream_tail == $'\n'* ]] || return 1
+  # Overlapping text or fenced Markdown is not a pair of independent appends.
+  awk '
+    /```|~~~/ { bad = 1 }
+    /^[[:space:]]*$/ || /^\*— / { next }
+    FNR == NR { seen[$0] = 1; next }
+    $0 in seen { bad = 1 }
+    END { exit bad }
+  ' <(printf '%s' "$local_tail") <(printf '%s' "$upstream_tail") || return 1
+
+  # Keep the replayed append first so the next local commit still has its prefix.
+  [ "$stamp" != "$base_stamp" ] || original_header=$upstream_header
+  printf '%s%s%s' "$original_header" "$body" "$upstream_tail" > "$merged" &&
+    mv -f -- "$merged" "$INBOX" && git add -- "$INBOX"
+)
+
+# The alarm: one entry appended to the log, exactly one line in the marker, and a word
 # on stdout in manual mode. A function because the not-ours guard below has to fire it
 # and leave at once — before anything touches the index.
 raise_alarm() {
@@ -58,11 +124,15 @@ raise_alarm() {
   at=$(date -Iseconds 2>/dev/null || date '+%Y-%m-%dT%H:%M:%S')
   {
     printf '%s mode=%s stage=%s\n' "$at" "$MODE" "$STAGE"
+    if [ -n "$CONFLICTS" ]; then printf 'Conflicting paths:\n%s\n' "$CONFLICTS"; fi
     git status -sb 2>&1 | head -5
   } >> "$SYNC_LOG" 2>/dev/null
   # Alarm marker — exactly one line, read by brain-session-start.sh and sb-line.sh.
   printf 'stage=%s at=%s\n' "$STAGE" "$at" > "$SYNC_MARKER" 2>/dev/null
-  [ "$MODE" = "manual" ] && echo "brain-sync: $STAGE failed — see $SYNC_LOG"
+  if [ "$MODE" = "manual" ]; then
+    echo "brain-sync: $STAGE failed — see $SYNC_LOG"
+    if [ -n "$CONFLICTS" ]; then printf 'Conflicting paths:\n%s\n' "$CONFLICTS"; fi
+  fi
   return 0
 }
 
@@ -76,6 +146,7 @@ raise_alarm() {
 # two commits in the vault became four and MERGE_HEAD was gone). So the guard has to
 # fire before the index is touched, not after.
 if rebase_in_progress || [ -n "$(git ls-files --unmerged 2>/dev/null)" ]; then
+  CONFLICTS=$(git diff --name-only --diff-filter=U)
   STAGE="conflict"
   raise_alarm
   exit 0
@@ -119,9 +190,8 @@ push_vault() {  # honours MODE: manual lets the message of git itself through
   fi
 }
 
-# Rebase onto the remote first. `log.md merge=union` (seeded into the vault's
-# .gitattributes by the installer) resolves the append-only journal; anything else
-# that conflicts is the call of the owner.
+# Rebase first. Git handles log.md via merge=union; only unambiguous inbox
+# appends are resolved here. Everything else still stops for the owner.
 #
 # Only a rebase WE started can be aborted here — the not-ours guard above already
 # left, so anything in progress at this point is ours. The lock keeps two windows
@@ -129,8 +199,21 @@ push_vault() {  # honours MODE: manual lets the message of git itself through
 if [ "$FIRST_PUSH" = "0" ]; then
   if ! timeout "$SB_GIT_TIMEOUT" git pull --rebase --autostash >/dev/null 2>&1; then
     if rebase_in_progress; then
-      git rebase --abort >/dev/null 2>&1
       STAGE="conflict"
+      # Reserve time for the push and for aborting if a later commit is ambiguous.
+      deadline=$((SECONDS + 5))
+      while rebase_in_progress; do
+        CONFLICTS=$(git diff --name-only --diff-filter=U)
+        [ "$SECONDS" -lt "$deadline" ] && resolve_inbox_append || break
+        remaining=$((deadline - SECONDS))
+        [ "$remaining" -gt 0 ] || break
+        if GIT_EDITOR=true timeout "$remaining" git rebase --continue >/dev/null 2>&1; then
+          STAGE=""
+          CONFLICTS=""
+          break
+        fi
+      done
+      if [ -n "$STAGE" ] && rebase_in_progress; then git rebase --abort >/dev/null 2>&1; fi
     else
       STAGE="pull"
     fi
@@ -147,6 +230,7 @@ if [ "$FIRST_PUSH" = "0" ]; then
   # autostash entry survives the reset ("Your changes are safe in the stash"), so
   # nothing unrecoverable is dropped, and the alarm tells the owner to `git stash pop`.
   if [ -z "$STAGE" ] && [ -n "$(git ls-files --unmerged 2>/dev/null)" ]; then
+    CONFLICTS=$(git diff --name-only --diff-filter=U)
     git reset --hard HEAD >/dev/null 2>&1
     STAGE="conflict"
   fi

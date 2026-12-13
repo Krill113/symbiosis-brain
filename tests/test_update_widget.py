@@ -248,7 +248,8 @@ def test_packaged_winforms_controls_construct_hidden_without_notifying(tmp_path)
     from symbiosis_brain.update import tray_state as tray
 
     source = Path(tray.__file__).with_name('windows')
-    shutil.copyfile(source / 'brain-hats.png', tmp_path / 'brain-hats.png')
+    for asset in ('brain-hats.png', 'brain.ico'):
+        shutil.copyfile(source / asset, tmp_path / asset)
     code = (source / 'widget.ps1').read_text(encoding='utf-8')
     # Exercise genuine controls and event registration, but do not register an icon,
     # pump events, run workers, or use the real app's mutex in this test.
@@ -258,6 +259,7 @@ def test_packaged_winforms_controls_construct_hidden_without_notifying(tmp_path)
     code = code.replace('$tray.Visible = $true', 'if ($tray.Visible) { throw "tray was shown" }')
     code = code.replace('$timer.Start()', '''
     if ($form.Visible) { throw "form was shown" }
+    if (-not $brainIcon -or $tray.Icon -ne $brainIcon) { throw "brain tray icon not installed" }
     $bitmapPath = Join-Path $PSScriptRoot 'brain-hats.png'
     $probe = [IO.File]::Open($bitmapPath, 'Open', 'ReadWrite', 'None')
     $probe.Dispose()

@@ -211,7 +211,8 @@ try {
 
     $tray = New-Object Windows.Forms.NotifyIcon
     $tray.Text = 'Symbiosis Brain'
-    $tray.Icon = [Drawing.SystemIcons]::Information
+    $brainIcon = [Drawing.Icon]::new((Join-Path $PSScriptRoot 'brain.ico'), [Windows.Forms.SystemInformation]::SmallIconSize)
+    $tray.Icon = $brainIcon
     $menu = New-Object Windows.Forms.ContextMenuStrip
     [void]$menu.Items.Add('Open Symbiosis Brain', $null, { ShowWidget '' })
     [void]$menu.Items.Add('Exit tray', $null, { [Windows.Forms.Application]::ExitThread() })
@@ -313,6 +314,7 @@ try {
 } finally {
     if ($timer) { $timer.Dispose() }
     if ($tray) { $tray.Visible = $false; $tray.Dispose() }
+    if ($brainIcon) { $brainIcon.Dispose() }
     if ($menu) { $menu.Dispose() }
     if ($art -and $art.Image) { $art.Image.Dispose() }
     if ($form) { $form.Dispose() }

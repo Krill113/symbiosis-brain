@@ -1,6 +1,6 @@
 import type { Hooks } from '@opencode-ai/plugin'
 import { capabilitiesFromSnapshot, type CapabilitySnapshot, type Capabilities } from './capabilities.ts'
-import type { Coordinator, CoordinatorSettings, ObservedAction } from './coordinator.ts'
+import type { Coordinator, CoordinatorSettings, ObservedAction, PreparedContext } from './coordinator.ts'
 import { normalizeAction, type HostContext } from './normalize.ts'
 import type { SaveCheckpoints, TodoItem } from './save-checkpoint.ts'
 
@@ -81,7 +81,15 @@ function shellEnvValue(output: { env: Record<string, string> }, key: string, val
   }
 }
 
-export function createServerHooks(input: ServerHookDependencies, settings: CoordinatorSettings, coordinator: Coordinator = input.coordinator, capabilities: ServerHookDependencies['capabilities'] = input.capabilities, checkpoints: SaveCheckpoints = input.checkpoints): Hooks {
+export type V2Preparation = PreparedContext & { location: string }
+type MessageInput = Parameters<NonNullable<Hooks['chat.message']>>[0]
+type MessageOutput = Parameters<NonNullable<Hooks['chat.message']>>[1]
+export interface V2AdapterHooks {
+  prepareV2Context(sessionId: string, admittedPromptId?: string): Promise<V2Preparation | undefined>
+  observeV2Prompt(input: MessageInput, output: MessageOutput, mode: { root: boolean }): Promise<void>
+}
+
+export function createServerHooks(input: ServerHookDependencies, settings: CoordinatorSettings, coordinator: Coordinator = input.coordinator, capabilities: ServerHookDependencies['capabilities'] = input.capabilities, checkpoints: SaveCheckpoints = input.checkpoints): Hooks & V2AdapterHooks {
   const sessions = new Map<string, { cwd?: string; boundary?: string; scope?: string; staleLocation: boolean; child: boolean; childKnown: boolean; signatureModel?: string; agent?: string; model?: { providerID: string; modelID: string }; seenMessages: Set<string>; seenCalls: Set<string> }>()
   const bootstrapped = new Set<string>()
   let envOwnership = new WeakMap<Record<string, string>, Map<string, string>>()
@@ -136,6 +144,43 @@ export function createServerHooks(input: ServerHookDependencies, settings: Coord
     return state
   }
 
+  const observeMessage = (hookInput: MessageInput, output: MessageOutput, deferred?: { root: boolean }) => safe(async () => {
+    const sessionId = hookInput.sessionID
+    if (!sessionId) return
+    const state = await ensureSessionLocation(sessionId)
+    if (state.staleLocation) return
+    if (!state.childKnown && input.isChildSession) {
+      try {
+        state.child = await input.isChildSession(sessionId)
+        state.childKnown = true
+      } catch {
+        // Preserve scoped recall without opting an unclassified session into external recall.
+        state.child = true
+        try { input.onDiagnostic?.('session_metadata_unavailable') } catch { /* diagnostics never affect host behavior */ }
+      }
+    }
+    const message = record(output.message)
+    const messageId = typeof message?.id === 'string' ? message.id : hookInput.messageID
+    if (messageId && state.seenMessages.has(messageId)) return
+    const body = textParts(output.parts)
+    if (!body) return
+    if (isSyntheticContinue(output.parts, body)) return
+    if (messageId) {
+      state.seenMessages.add(messageId)
+      if (state.seenMessages.size > 256) state.seenMessages.delete(state.seenMessages.values().next().value!)
+    }
+    state.agent = hookInput.agent
+    state.model = hookInput.model
+    const child = state.child || deferred?.root === false
+    const generation = coordinator.begin(sessionId, body, child ? 'task' : 'user', deferred && { promptId: messageId })
+    checkpoints.onActivity(sessionId, generation)
+    void capabilities(sessionId, { agent: state.agent, model: state.model }).then((next) => {
+      coordinator.setCapabilities(sessionId, normalizeCapabilities(next))
+    }).catch(() => {
+      try { input.onDiagnostic?.('capability_discovery_failed') } catch { /* diagnostics never affect the host */ }
+    })
+  })
+
   const hooks: Hooks = {
     'experimental.chat.system.transform': async (hookInput, output) => safe(async () => {
       if (!hookInput.sessionID) return
@@ -153,45 +198,11 @@ export function createServerHooks(input: ServerHookDependencies, settings: Coord
       state.signatureModel = typeof model === 'string' && model.trim() ? model : undefined
     }),
 
-    'chat.message': async (hookInput, output) => safe(async () => {
-      const sessionId = hookInput.sessionID
-      if (!sessionId) return
-      const state = await ensureSessionLocation(sessionId)
-      if (state.staleLocation) return
-      if (!state.childKnown && input.isChildSession) {
-        try {
-          state.child = await input.isChildSession(sessionId)
-          state.childKnown = true
-        } catch {
-          // Preserve scoped recall without opting an unclassified session into external recall.
-          state.child = true
-          try { input.onDiagnostic?.('session_metadata_unavailable') } catch { /* diagnostics never affect host behavior */ }
-        }
-      }
-      const message = record(output.message)
-      const messageId = typeof message?.id === 'string' ? message.id : hookInput.messageID
-      if (messageId && state.seenMessages.has(messageId)) return
-      const body = textParts(output.parts)
-      if (!body) return
-      if (isSyntheticContinue(output.parts, body)) return
-      if (messageId) {
-        state.seenMessages.add(messageId)
-        if (state.seenMessages.size > 256) state.seenMessages.delete(state.seenMessages.values().next().value!)
-      }
-      state.agent = hookInput.agent
-      state.model = hookInput.model
-      const generation = coordinator.begin(sessionId, body, state.child ? 'task' : 'user')
-      checkpoints.onActivity(sessionId, generation)
-      void capabilities(sessionId, { agent: state.agent, model: state.model }).then((next) => {
-        coordinator.setCapabilities(sessionId, normalizeCapabilities(next))
-      }).catch(() => {
-        try { input.onDiagnostic?.('capability_discovery_failed') } catch { /* diagnostics never affect the host */ }
-      })
-    }),
+    'chat.message': (hookInput, output) => observeMessage(hookInput, output),
 
     'command.execute.before': async (hookInput) => safe(() => {
       const text = `/${hookInput.command} ${hookInput.arguments ?? ''}`.trim()
-      const generation = coordinator.begin(hookInput.sessionID, text, 'user')
+      const generation = coordinator.begin(hookInput.sessionID, text, 'user', {})
       checkpoints.onActivity(hookInput.sessionID, generation)
     }),
 
@@ -293,6 +304,7 @@ export function createServerHooks(input: ServerHookDependencies, settings: Coord
     }),
 
     'experimental.session.compacting': async (hookInput, output) => safe(async () => {
+      coordinator.clearRouteQuery?.(hookInput.sessionID)
       const context = await coordinator.prepare(hookInput.sessionID)
       if (context && !output.context.includes(context)) output.context.push(context)
     }),
@@ -309,5 +321,16 @@ export function createServerHooks(input: ServerHookDependencies, settings: Coord
   // Keep the settings reference explicit: per-session location is supplied by
   // the caller's normalized host context, never inferred from tool names.
   void settings
-  return hooks
+  const prepareV2Context = async (sessionId: string, admittedPromptId?: string): Promise<V2Preparation | undefined> => {
+    const state = await ensureSessionLocation(sessionId)
+    if (state.staleLocation) return undefined
+    const location = () => JSON.stringify([state.cwd, state.boundary, state.scope])
+    const key = location()
+    const prepared = await coordinator.prepareContext(sessionId, admittedPromptId)
+    reportSessionDiagnostics(sessionId)
+    if (sessions.get(sessionId) !== state || state.staleLocation || key !== location()) return undefined
+    return { ...prepared, location: key }
+  }
+  // The v2 bridge can read this method; legacy hook enumeration stays unchanged.
+  return Object.defineProperties(hooks, { prepareV2Context: { value: prepareV2Context }, observeV2Prompt: { value: observeMessage } }) as Hooks & V2AdapterHooks
 }

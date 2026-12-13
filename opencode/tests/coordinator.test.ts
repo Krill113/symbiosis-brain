@@ -63,6 +63,29 @@ function harness(options: {
 
 const note = (id: string, text: string, category: ContextBlock['category'] = 'memory'): ContextBlock => ({ id, text, priority: 50, category })
 
+test('route queries use only the redacted current user generation, not scope moves, resume or children', async () => {
+  let cwd = '/synthetic/alpha'
+  const { coordinator, requests } = harness({ settings: { locationForSession: () => ({ cwd, scope: cwd }) } })
+  const routes = () => requests.filter(req => req.operation === 'routes')
+  await coordinator.prepare('resumed')
+  assert.ok(routes().length > 0)
+  assert.ok(routes().every(req => req.query === undefined))
+  coordinator.begin('main', 'match this route\npassword=do-not-send', 'user')
+  await coordinator.prepare('main')
+  assert.ok(routes().filter(req => req.sessionId === 'main').some(req => req.query === 'match this route [sensitive content omitted]'))
+  coordinator.setCapabilities('main', { tools: ['read'], mcp: [], skills: [], revision: 2 })
+  await coordinator.prepare('main')
+  assert.ok(routes().some(req => req.capabilityRevision === 2 && req.query === 'match this route [sensitive content omitted]'))
+  cwd = '/synthetic/beta'
+  await coordinator.prepare('main')
+  assert.ok(routes().filter(req => req.sessionId === 'main' && req.cwd === cwd).length > 0)
+  assert.ok(routes().filter(req => req.sessionId === 'main' && req.cwd === cwd).every(req => req.query === undefined))
+  coordinator.begin('child', 'never reuse parent or child query for route matching', 'task')
+  await coordinator.prepare('child')
+  assert.ok(routes().filter(req => req.sessionId === 'child').every(req => req.query === undefined))
+  await coordinator.dispose()
+})
+
 test('stale result from an earlier user generation cannot enter current snapshot; prepared snapshot survives acknowledgement', async () => {
   const old = deferred<ContextResult>()
   const { coordinator, requests } = harness({ request: (req) => req.query === 'old work' ? old.promise : Promise.resolve(result(req, [note('current', 'Current synthetic guidance')])) })

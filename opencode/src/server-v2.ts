@@ -1,11 +1,13 @@
 import type { Hooks } from '@opencode-ai/plugin'
+import { createChronologicalContext, type RequestMessage } from './chronological-context.ts'
+import type { V2AdapterHooks, V2Preparation } from './server-hooks.ts'
 
 // The Promise plugin API of OpenCode 2.5.1; only the fields used here.
 type Register<Events> = <K extends keyof Events>(name: K, callback: (event: Events[K]) => Promise<void>) => Promise<void>
 type Model = { id: string; providerID: string }
 type Session = { id: string; agent?: string; model?: Model; parentID?: string; location: { directory: string }; subpath?: string }
 type System = { type: 'text'; text: string }
-type Request = { sessionID: string; agent: string; model: Model; system: System[]; tools: Record<string, unknown> }
+type Request = { sessionID: string; agent: string; model: Model; system: System[]; tools: Record<string, unknown>; messages?: RequestMessage[] }
 type Tool = { sessionID: string; id: string; tool: string; input: unknown }
 type Result = { output?: unknown; content?: string | ReadonlyArray<unknown>; metadata?: unknown }
 type Event = { type: string; data?: Record<string, unknown> }
@@ -22,37 +24,79 @@ export type V2Context = {
   event: { subscribe(options: { signal: AbortSignal }): AsyncIterable<Event> }
 }
 
-type AdapterHooks = Hooks & { dispose?: () => Promise<void> }
+type AdapterHooks = Hooks & Partial<V2AdapterHooks> & { dispose?: () => Promise<void> }
 export const sessionDirectory = (session: Pick<Session, 'location' | 'subpath'>) => session.location.directory
 const modelSelection = (model: Model) => ({ modelID: model.id, providerID: model.providerID })
 
 export async function wireV2Hooks(ctx: V2Context, hooks: AdapterHooks, onTools: (request: Request) => Promise<void> = async () => {}) {
   const controller = new AbortController()
   let events: Promise<void> | undefined
+  // Only the host launcher can attest the selected route; the draft has no effective endpoint or protocol.
+  const target = process.env.SYMBIOSIS_BRAIN_OPENCODE_STABLE_PREFIX_MODEL?.trim()
+  const replay = createChronologicalContext()
+  const prompts = new Map<string, { id: string; ready: boolean; root: boolean }>()
+  const reset = (id: string) => { prompts.delete(id); replay.drop(id) }
   const cleanup = async () => {
     controller.abort()
     await events
+    prompts.clear()
+    replay.clear()
     await hooks.dispose?.()
   }
   try {
     // v2's shell hook offers neither target locality nor session identity. It
     // must not receive the local Python and vault paths for a remote shell.
     await ctx.session.hook('prompt', async ({ sessionID, messageID, prompt }) => {
+      const pending = { id: messageID, ready: false, root: false }
+      if (target) {
+        prompts.delete(sessionID)
+        prompts.set(sessionID, pending)
+        if (prompts.size > 128) reset(prompts.keys().next().value!)
+      }
       const session = await ctx.session.get({ sessionID }).catch(() => undefined)
-      await hooks['chat.message']?.({ sessionID, messageID, agent: session?.agent,
-        model: session?.model && modelSelection(session.model) }, {
-        message: { id: messageID } as never, parts: [{ type: 'text', text: prompt.text } as never],
-      })
+      pending.root = session?.id === sessionID && !session.parentID
+      const input = { sessionID, messageID, agent: session?.agent, model: session?.model && modelSelection(session.model) }
+      const output = { message: { id: messageID } as never, parts: [{ type: 'text', text: prompt.text } as never] }
+      if (hooks.observeV2Prompt) await hooks.observeV2Prompt(input, output, { root: pending.root })
+      else await hooks['chat.message']?.(input, output)
+      pending.ready = true
     })
     await ctx.session.hook('context', async (request) => {
       await onTools(request)
       const { sessionID } = request
+      const pending = prompts.get(sessionID)
+      if (hooks.prepareV2Context) {
+        const admitted = request.messages?.findLast(message => message.role === 'user')?.id
+        const project = target && request.model && `${request.model.providerID}/${request.model.id}` === target
+          && pending?.ready && pending.root && request.messages
+        let prepared: V2Preparation | undefined
+        try {
+          prepared = await hooks.prepareV2Context(sessionID, admitted)
+          if (prepared && project && prompts.get(sessionID) === pending) {
+            const { bootstrap } = prepared
+            const projected = replay.project(sessionID, pending.id, project, prepared)
+            if (projected) {
+              if (!request.system.some(part => part.text === bootstrap)) request.system.push({ type: 'text', text: bootstrap })
+              request.messages = projected
+              return
+            }
+          } else replay.drop(sessionID)
+        } catch { replay.drop(sessionID) }
+        if (!prepared || (project && prompts.get(sessionID) !== pending)) {
+          replay.drop(sessionID)
+          return
+        }
+        const text = [prepared.bootstrap, prepared.guidance].filter(Boolean).join('\n\n')
+        if (text && !request.system.some(part => part.text === text)) request.system.push({ type: 'text', text })
+        return
+      }
       const output = { system: request.system.map(part => part.text) }
       const count = output.system.length
       await hooks['experimental.chat.system.transform']?.({ sessionID } as never, output)
       request.system.push(...output.system.slice(count).map(text => ({ type: 'text' as const, text })))
     })
     await ctx.session.hook('compaction', async (request) => {
+      reset(request.sessionID)
       const output = { context: request.system.map(part => part.text) }
       const count = output.context.length
       await hooks['experimental.session.compacting']?.({ sessionID: request.sessionID }, output)
@@ -82,6 +126,7 @@ export async function wireV2Hooks(ctx: V2Context, hooks: AdapterHooks, onTools: 
         if (typeof id !== 'string') continue
         let type = event.type
         let properties: Record<string, unknown> = data!
+        if (type === 'session.moved' || type === 'session.deleted') reset(id)
         if (type === 'session.created' || type === 'session.moved') {
           const session = await ctx.session.get({ sessionID: id }).catch(() => undefined)
           if (!session || controller.signal.aborted) continue

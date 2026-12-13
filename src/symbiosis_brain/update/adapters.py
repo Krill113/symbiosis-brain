@@ -166,7 +166,7 @@ def verify_opencode(c: Connection, m: Manifest, *, allow_repair: bool = False) -
     commands = {c.profile / "command" / f"{name}.md" for name in ("brain-init", "brain-save", "brain-sync")}
     if not commands <= owned or not any(p.name in {"tui.json", "tui.jsonc"} for p in owned):
         raise ValueError("OpenCode needs existing installer repair; ownership of commands/TUI is incomplete")
-    if (m.starting_version, m.target) == ("0.7.5", "0.7.6"):
+    if (m.starting_version, m.target) in {("0.7.5", "0.7.6"), ("0.7.6", "0.7.7")}:
         if c.opencode_repair and not allow_repair:
             raise ValueError(f"OpenCode still owns the previous registration: {c.source}")
     elif any(s.startswith("opencode/") and m.sources[s].old != m.sources[s].target for s in m.adapter_files[c.adapter]):

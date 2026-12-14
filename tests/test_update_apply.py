@@ -277,6 +277,36 @@ def test_locked_group_does_not_invoke_manager_and_independent_group_can_update(t
     assert snapshot(package.parent.parent) == before
 
 
+def test_late_lock_after_independent_update_refuses_without_pending_journal(tmp_path):
+    from symbiosis_brain.update.runner import update_existing
+
+    m, roots, package = first_hop(tmp_path)
+    other, other_pkg = runtime(tmp_path / 'other')
+    config = dump(tmp_path / 'other.json', {'mcpServers': {
+        'symbiosis-brain': binding(other, tmp_path / 'vault')}})
+    roots = replace(roots, mcp_configs=(*roots.mcp_configs, config))
+    before = snapshot(other.parent.parent)
+    calls = []
+
+    def locked(target, *_):
+        return ('late external lock',) if calls and target.package == other_pkg else ()
+
+    def manager(cmd, *_):
+        calls.append(Path(cmd[0]))
+        return 1 if calls[-1] == other else fake_install(package)
+
+    result = update_existing(m, roots, manager=manager, locked=locked)
+    assert [g.state for g in result.groups] == ['installed', 'needs_action']
+    refusal = result.groups[1]
+    assert refusal.step == 'close-before-rerun' and 'late external lock' in refusal.detail
+    assert len(calls) == 1 and calls[0] != other
+    assert not list((roots.home / '.symbiosis-brain-update').glob('*.json'))
+    assert snapshot(other.parent.parent) == before
+
+    result = update_existing(m, roots, manager=lambda *_: fake_install(other_pkg), locked=lambda *_: ())
+    assert [g.state for g in result.groups] == ['no_change', 'installed']
+
+
 def test_preflight_sees_later_group_and_combines_lock_with_approval(tmp_path):
     from symbiosis_brain.update.runner import update_existing
 
@@ -341,7 +371,7 @@ def test_update_ignores_unchanged_custom_global_instructions(tmp_path):
     settings = dump(profile / 'settings.json', {
         'env': {'SYMBIOSIS_BRAIN_VAULT': str(tmp_path / 'vault'),
                 'SYMBIOSIS_BRAIN_TOOLS': str(package),
-                'SYMBIOSIS_BRAIN_PYTHON': str(package.parent.parent.parent / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python'))},
+                'SYMBIOSIS_BRAIN_PYTHON': str(tmp_path / 'runtime' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python'))},
         'permissions': {'allow': install_lib.SB_PERMISSIONS},
         'statusLine': {'type': 'command', 'command': 'bash ~/.claude/hooks/sb-statusline.sh', 'refreshInterval': 23},
         'hooks': install_lib._hooks_block('~/.claude/hooks')})
@@ -362,7 +392,7 @@ def test_bare_claude_updates_only_proven_hook_runtime(tmp_path, defect):
     from symbiosis_brain.update.runner import update_existing
 
     m, roots, package = first_hop(tmp_path, claude=True)
-    bindir = package.parents[2] / ('Scripts' if os.name == 'nt' else 'bin')
+    bindir = tmp_path / 'runtime' / ('Scripts' if os.name == 'nt' else 'bin')
     python = bindir / ('python.exe' if os.name == 'nt' else 'python')
     launcher = bindir / ('symbiosis-brain.exe' if os.name == 'nt' else 'symbiosis-brain')
     script = b'#!' + os.fsencode(python) + b'\nfrom symbiosis_brain.entry_cli import main\n'

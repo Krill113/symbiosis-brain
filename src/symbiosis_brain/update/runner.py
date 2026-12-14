@@ -363,24 +363,26 @@ def _preflight_group(group, m, roots, state, approvals, uv, locked):
     if any(c.profile.is_relative_to(v) or v.is_relative_to(c.profile)
            for c in group.connections if c.source in repairs for v in vaults):
         unhandled.append("OpenCode repair overlaps a known vault")
-    blocked = tuple(item for r in group.runtimes
-                    if r in candidates or changes or any(c.runtime == r and c.source in repairs for c in group.connections)
-                    for item in locked(r, group, changes))
-    if blocked:
-        affected = ", ".join(f"{c.adapter} ({c.profile})" for c in group.connections)
-        unhandled.extend((*blocked, f"Affected connections: {affected}"))
+    blocked = _lock_details(group, candidates, changes, repairs, locked)
+    unhandled.extend(blocked)
     if unhandled or approvals_needed:
         return _status(group, "needs_action", "close-before-rerun" if blocked and not approvals_needed else "preflight",
                        detail=unhandled, approvals=approvals_needed)
     return changes, repairs, commands
 
 
+def _lock_details(group, candidates, changes, repairs, locked):
+    blocked = tuple(item for r in group.runtimes
+                    if r in candidates or changes or any(c.runtime == r and c.source in repairs for c in group.connections)
+                    for item in locked(r, group, changes))
+    if not blocked:
+        return ()
+    affected = ", ".join(f"{c.adapter} ({c.profile})" for c in group.connections)
+    return (*blocked, f"Affected connections: {affected}")
+
+
 def _apply_group(group, m, roots, state, manager, locked, changes, repairs, commands) -> GroupResult:
     candidates = tuple(commands)
-    # The coordinator never rewrites registries, so do not make a second copy of
-    # their unrelated credentials. Persist preimages only for planned writes.
-    preimages = {str(ch.path): str(_backup(state, ch.path, ch.before)) if ch.before is not None else None
-                 for ch in changes}
     # Recheck affected files and bindings before any external write. The lease
     # serializes updaters; this also checks for changes by non-updater processes.
     now = _same_group(inspect_existing(m, roots), group)
@@ -392,6 +394,12 @@ def _apply_group(group, m, roots, state, manager, locked, changes, repairs, comm
     for change in changes:
         if _optional(change.path) != change.before:
             raise ValueError(f"component changed after preflight: {change.path}")
+    # Another process can acquire a lock while earlier groups are updating.
+    if blocked := _lock_details(now, candidates, changes, repairs, locked):
+        return _status(now, "needs_action", "close-before-rerun", detail=blocked)
+    # Persist preimages only for planned writes, never for unmodified registries.
+    preimages = {str(ch.path): str(_backup(state, ch.path, ch.before)) if ch.before is not None else None
+                 for ch in changes}
     journals = {}
     step = "package"
     try:

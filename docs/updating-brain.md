@@ -18,6 +18,8 @@ This runs the new updater separately from the installation it replaces. It check
 
 ## What the result means
 
+On Windows the installed `update` launcher must exit before its files can be replaced. Exit code `3` means **handed off**, not success or failure. Wait for the final line from the worker in the same terminal (or capture stdout through EOF). If no result arrives, do not report success. The one-time bootstrap runs outside the installation and returns its result directly.
+
 - `installed`: the new version is verified on disk. Restart only the clients named in the result. Existing sessions do not switch versions in place.
 - `no_change`: the checked connections need no change.
 - `needs_action`: the update did not finish for every connection. If a client holds files open, close it, repeat the same command outside that client, then reopen it. For a requested replacement, check the exact file and backup or version pin. Add `--approve ID` to the same command only if you agree. Do not retry a partial installation blindly: keep the reported recovery record.

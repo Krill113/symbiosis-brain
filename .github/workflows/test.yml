@@ -180,7 +180,9 @@ jobs:
           set -euo pipefail
           root=$(mktemp -d)
           uv build --wheel --out-dir "$root/wheels"
-          uv venv --seed --python 3.13 "$root/old"
+          # Exercise the supported stdlib venv + pip layout, not a uv-seeded hybrid.
+          .venv/bin/python -I -m venv "$root/old"
+          "$root/old/bin/python" -I -c 'import sys; print(sys.executable); print(open(sys.prefix + "/pyvenv.cfg", encoding="utf-8").read())'
           old="$root/old/bin"
           export HOME="$root/home" USERPROFILE="$root/home" SYMBIOSIS_BRAIN_VAULT="$root/vault"
           mkdir -p "$HOME" "$root/vault"

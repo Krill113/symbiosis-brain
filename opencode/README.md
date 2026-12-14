@@ -133,7 +133,7 @@ endpoint or protocol before choosing the message layout.
 
 ## Update, repair, disable and remove
 
-For an existing release install, follow [Updating Brain for v0.7.7](https://github.com/Krill113/symbiosis-brain/blob/v0.7.7/docs/updating-brain.md) before replacing the package. The updater stops on unverified OpenCode ownership or configuration.
+From 0.7.8 use `symbiosis-brain update`. For the first update from 0.7.7 use the [one-time command](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md). The updater stops on unverified OpenCode ownership or configuration.
 
 For a separate repair, use `symbiosis-brain setup opencode --vault <existing-vault> --repair`. Repeat explicit `--config-dir` / `--node` arguments if used at installation. Quit OpenCode before repairing and restart afterwards.
 Use `symbiosis-brain uninstall opencode` to disable/remove this adapter; unqualified `uninstall` retains the existing Claude-client behavior.

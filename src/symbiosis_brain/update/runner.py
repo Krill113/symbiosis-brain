@@ -59,6 +59,8 @@ class UpdateReport:
 def _status(group: Group, state: str, step: str, *, detail=(), approvals=(), recovery="", restart=False) -> GroupResult:
     clients = tuple(ClientResult(c.adapter, c.profile, c.source, c.runtime.version if c.runtime else None,
                                  restart and c.disposition != "no-write") for c in group.connections)
+    if state in {"installed", "no_change"} and any(c.hook_runtime_only for c in group.connections):
+        detail = (*detail, "Claude Code hook runtime verified on disk; bare MCP runtime not confirmed. Check it after restarting Claude Code.")
     return GroupResult(state, step, clients, tuple(detail), tuple(approvals), recovery)
 
 
@@ -151,8 +153,13 @@ def _command(runtime: Runtime, target: str, uv: Path | None) -> tuple[str, ...]:
         raise ValueError("supply a verified absolute uv executable with --uv")
     if uv.resolve().is_relative_to(runtime.prefix):
         raise ValueError("uv executable must be outside the target runtime")
+    # uv tool install persists both requirements and constraints in its receipt.
+    # For unpinned tools, upgrade the existing venv without changing that receipt.
+    if not runtime.pinned:
+        return (str(uv), "--no-config", "pip", "install", "--python", str(runtime.python),
+                "--no-python-downloads", "--no-sources", "--default-index", _OFFICIAL_INDEX, requirement)
     return (str(uv), "--no-config", "tool", "install", "--force", "--python", str(runtime.base_python),
-            "--no-python-downloads", "--default-index", _OFFICIAL_INDEX, requirement)
+            "--no-python-downloads", "--no-sources", "--default-index", _OFFICIAL_INDEX, requirement)
 
 
 def _manager_env(roots: ProfileRoots, state: Path) -> dict[str, str]:
@@ -254,15 +261,21 @@ def update_existing(manifest: Manifest, roots: ProfileRoots, approvals: tuple[st
         if not inventory.groups:
             return UpdateReport((_status(Group((), (), (), ()), "needs_action", "inventory",
                     detail=tuple(f"{i.code}: {i.path}" for i in inventory.blockers) or ("no verified existing connections",)),))
-        outcomes = []
+        plans = []
         for g in inventory.groups:
             try:
                 journals = _matching_journals(g, pending)
-                if journals:
-                    outcomes.append(_pending_result(g, journals))
-                    continue
-                current = _same_group(inspect_existing(manifest, roots), g)
-                outcomes.append(_apply_group(current, manifest, roots, state, approvals, uv, manager, locked))
+                plans.append(_pending_result(g, journals) if journals else
+                             _preflight_group(g, manifest, roots, state, approvals, uv, locked))
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                plans.append(_status(g, "needs_action", "preflight", detail=(str(exc),)))
+        outcomes = []
+        for g, plan in zip(inventory.groups, plans, strict=True):
+            if isinstance(plan, GroupResult):
+                outcomes.append(plan)
+                continue
+            try:
+                outcomes.append(_apply_group(g, manifest, roots, state, manager, locked, *plan))
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                 outcomes.append(_status(g, "needs_action", "preflight", detail=(str(exc),)))
         return UpdateReport(tuple(outcomes))
@@ -290,18 +303,18 @@ def _pending_result(group: Group, journals: tuple[Path, ...]) -> GroupResult:
                    + ", ".join(str(path) for path in journals))
 
 
-def _apply_group(group, m, roots, state, approvals, uv, manager, locked) -> GroupResult:
+def _preflight_group(group, m, roots, state, approvals, uv, locked):
     # A prior crash can leave a manager active or an incompletely replaced environment.
     # Never infer rollback or start another manager against its files.
     if any(_optional(_journal(state, r)) is not None for r in group.runtimes):
         return _status(group, "needs_action", "recovery", recovery="Prior transaction was not completed; inspect its journal and backups. Retry is not automated.")
     approvals_needed = []
     unhandled = []
-    role_paths = {i.path for i in group.blockers if i.code == "packaged-skill-modified"}
     for issue in group.blockers:
         resource = next((r for r in group.resources if r.path == issue.path), None)
-        if (issue.path in role_paths and issue.code == "packaged-skill-modified" and resource is not None
-                and resource.source and resource.old_sha256 != resource.target_sha256):
+        if (issue.code == "packaged-skill-modified" and resource is not None and resource.source
+                and any(r.version == m.starting_version and issue.path.is_relative_to(r.package)
+                        for r in group.runtimes)):
             original = _read(issue.path)
             if _sha(original) != resource.observed_sha256:
                 raise ValueError(f"skill changed during preflight: {issue.path}")
@@ -317,33 +330,53 @@ def _apply_group(group, m, roots, state, approvals, uv, manager, locked) -> Grou
                 approvals_needed.append(Approval(token, issue.path, backup, "change uv version pin"))
         else:
             unhandled.append(f"{issue.code}: {issue.path} {issue.detail}".rstrip())
-    if unhandled or approvals_needed:
-        return _status(group, "needs_action", "preflight", detail=unhandled, approvals=approvals_needed)
     candidates = tuple(r for r in group.runtimes if r.version == m.starting_version)
-    if not candidates and verify_existing(group, m, roots).state == "no_change":
+    if not candidates and not (unhandled or approvals_needed) and verify_existing(group, m, roots).state == "no_change":
         for c in group.connections:
             _verify_cli(c, roots, state)
         return _status(group, "no_change", "verified")
-    changes = plan_changes(group, m, roots)
-    repairs = {c.source: _opencode_preimages(c) for c in group.connections
-               if c.opencode_repair and c.disposition != "no-write"}
+    changes = ()
+    try:
+        changes = plan_changes(group, m, roots)
+    except (OSError, ValueError, RuntimeError) as exc:
+        unhandled.append(str(exc))
+    repairs = {}
+    for c in group.connections:
+        if c.opencode_repair and c.disposition != "no-write":
+            try:
+                repairs[c.source] = _opencode_preimages(c)
+            except (OSError, ValueError, RuntimeError) as exc:
+                unhandled.append(str(exc))
     if any(Path(sys.executable).is_relative_to(r.prefix) or Path(sys.prefix) == r.prefix for r in candidates):
-        raise ValueError("run the helper with an independent Python outside the target runtime")
+        unhandled.append("run the helper with an independent Python outside the target runtime")
     vaults = {c.vault for c in group.connections if c.vault is not None}
     if any(v.is_relative_to(r.prefix) or r.prefix.is_relative_to(v) for v in vaults for r in candidates):
-        raise ValueError("package update overlaps a known vault")
+        unhandled.append("package update overlaps a known vault")
     if any(ch.path.is_relative_to(v) for v in vaults for ch in changes):
-        raise ValueError("component reconciliation overlaps a known vault")
-    commands = {r: _command(r, m.target, uv) for r in candidates}
+        unhandled.append("component reconciliation overlaps a known vault")
+    commands = {}
+    for r in candidates:
+        try:
+            commands[r] = _command(r, m.target, uv)
+        except ValueError as exc:
+            unhandled.append(str(exc))
     if any(c.profile.is_relative_to(v) or v.is_relative_to(c.profile)
            for c in group.connections if c.source in repairs for v in vaults):
-        raise ValueError("OpenCode repair overlaps a known vault")
+        unhandled.append("OpenCode repair overlaps a known vault")
     blocked = tuple(item for r in group.runtimes
                     if r in candidates or changes or any(c.runtime == r and c.source in repairs for c in group.connections)
                     for item in locked(r, group, changes))
     if blocked:
         affected = ", ".join(f"{c.adapter} ({c.profile})" for c in group.connections)
-        return _status(group, "needs_action", "close-before-rerun", detail=(*blocked, f"Affected connections: {affected}"))
+        unhandled.extend((*blocked, f"Affected connections: {affected}"))
+    if unhandled or approvals_needed:
+        return _status(group, "needs_action", "close-before-rerun" if blocked and not approvals_needed else "preflight",
+                       detail=unhandled, approvals=approvals_needed)
+    return changes, repairs, commands
+
+
+def _apply_group(group, m, roots, state, manager, locked, changes, repairs, commands) -> GroupResult:
+    candidates = tuple(commands)
     # The coordinator never rewrites registries, so do not make a second copy of
     # their unrelated credentials. Persist preimages only for planned writes.
     preimages = {str(ch.path): str(_backup(state, ch.path, ch.before)) if ch.before is not None else None

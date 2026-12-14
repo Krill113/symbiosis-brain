@@ -16,7 +16,7 @@ def stub_cli_for_nonexecutables(monkeypatch):
     monkeypatch.setattr(runner, '_verify_cli', lambda *_: None, raising=False)
 
 
-@pytest.mark.parametrize('scenario', ['stock', 'package-only', 'edited', 'newer', 'wrong-receipt', 'raced'])
+@pytest.mark.parametrize('scenario', ['stock', 'package-only', 'edited', 'newer', 'wrong-receipt', 'raced', 'directory-077'])
 def test_opencode_076_repair(tmp_path, monkeypatch, scenario):
     from symbiosis_brain.update import runner
     from symbiosis_brain.update.inventory import ProfileRoots, Source
@@ -63,6 +63,20 @@ def test_opencode_076_repair(tmp_path, monkeypatch, scenario):
     m = replace(m, starting_version='0.7.5', target='0.7.6',
                 sources={**m.sources, **{p: Source(digest(old), digest(new)) for p, (old, new) in payload.items()}},
                 adapter_files={**m.adapter_files, 'opencode': (SKILL, *payload)})
+    if scenario == 'directory-077':
+        registered = str(package / 'opencode')
+        put(config, config.read_bytes().replace(json.dumps(str(package / 'opencode/server.ts')).encode(),
+                                                json.dumps(registered).encode()))
+        server['afterValue'][0][0] = registered
+        tui_tuple[0] = registered
+        dump(tui, {'plugin': [tui_tuple]})
+        dump(receipt_path, receipt)
+        m = replace(m, starting_version='0.7.7', target='0.7.8',
+                    sources={**m.sources, **{p: Source(digest(old), digest(old)) for p, (old, _) in payload.items()}})
+        info = package.parent / 'symbiosis_brain-0.7.5.dist-info'
+        renamed = info.with_name('symbiosis_brain-0.7.7.dist-info')
+        info.rename(renamed)
+        put(renamed / 'METADATA', b'Name: symbiosis-brain\nVersion: 0.7.7\n')
     roots = ProfileRoots(home=home, opencode=(profile,), node=node)
     calls = []
 
@@ -76,8 +90,11 @@ def test_opencode_076_repair(tmp_path, monkeypatch, scenario):
         for path, (_, new) in payload.items():
             put(package / path, new)
 
-    def manager(*_):
+    def manager(command, *_):
         calls.append('package')
+        if scenario == 'directory-077':
+            assert command[-1] == 'symbiosis-brain==0.7.8'
+            return fake_install(package, start='0.7.7', target='0.7.8')
         install_package()
         if scenario == 'raced':
             put(config, config.read_bytes() + b'\n// Concurrent change\n')
@@ -123,13 +140,15 @@ def test_opencode_076_repair(tmp_path, monkeypatch, scenario):
     else:
         assert result.state == 'installed', result.detail
         assert result.clients[0].restart_required
-        assert calls == (['package', 'repair'] if scenario == 'stock' else ['repair'])
+        assert calls == {'stock': ['package', 'repair'], 'directory-077': ['package']}.get(scenario, ['repair'])
+        if scenario == 'directory-077':
+            assert snapshot(profile) == before
         assert unrelated.read_bytes() == b'export default {}\n'
         after = snapshot(profile)
         again = runner.update_existing(m, roots, manager=manager, locked=lambda *_: ()).groups[0]
         assert again.state == 'no_change'
         assert snapshot(profile) == after
-        assert calls.count('repair') == 1
+        assert calls.count('repair') == (0 if scenario == 'directory-077' else 1)
 
 
 def first_hop(tmp_path, *, claude=False):
@@ -147,13 +166,13 @@ def first_hop(tmp_path, *, claude=False):
     return m, ProfileRoots(home=home, mcp_configs=() if claude else (config,)), package
 
 
-def fake_install(package, *, exit_code=0):
+def fake_install(package, *, exit_code=0, start='0.7.4', target='0.7.5'):
     # Emulate only the external package manager boundary; the coordinator will
     # independently re-read these files through the real inventory.
-    old = package.parent / 'symbiosis_brain-0.7.4.dist-info'
-    new = old.with_name('symbiosis_brain-0.7.5.dist-info')
+    old = package.parent / f'symbiosis_brain-{start}.dist-info'
+    new = old.with_name(f'symbiosis_brain-{target}.dist-info')
     old.rename(new)
-    put(new / 'METADATA', b'Name: symbiosis-brain\nVersion: 0.7.5\n')
+    put(new / 'METADATA', f'Name: symbiosis-brain\nVersion: {target}\n'.encode())
     for key, raw in NEW.items():
         put(package / key, raw)
     return exit_code
@@ -210,6 +229,34 @@ def test_preflight_blocks_package_before_skill_write_and_binds_approval(tmp_path
     assert new.backup.read_bytes() == b'edit after requesting consent'
 
 
+def test_approval_is_required_even_when_release_skill_template_did_not_change(tmp_path):
+    from symbiosis_brain.update.inventory import Source
+    from symbiosis_brain.update.runner import update_existing
+    from tests.test_update_inventory import digest
+
+    m, roots, package = first_hop(tmp_path)
+    stock = digest(NEW[SKILL])
+    m.sources[SKILL] = Source(stock, stock)
+    altered = put(package / SKILL, b'local edit\n')
+    r = update_existing(m, roots, manager=lambda *_: pytest.fail('must ask first'), locked=lambda *_: ()).groups[0]
+    approval, = r.approvals
+    assert approval.path == altered and approval.backup.read_bytes() == b'local edit\n'
+    r = update_existing(m, roots, (approval.id,), manager=lambda *_: fake_install(package), locked=lambda *_: ()).groups[0]
+    assert r.state == 'installed', r.detail
+    assert altered.read_bytes() == NEW[SKILL]
+
+
+def test_crlf_historical_skill_is_replaced_without_approval(tmp_path):
+    from symbiosis_brain.update.runner import update_existing
+
+    m, roots, package = first_hop(tmp_path)
+    skill = put(package / SKILL, OLD[SKILL].replace(b'\n', b'\r\n'))
+    assert skill.read_bytes() != OLD[SKILL]
+    r = update_existing(m, roots, manager=lambda *_: fake_install(package), locked=lambda *_: ()).groups[0]
+    assert r.state == 'installed', r.detail
+    assert skill.read_bytes() == NEW[SKILL]
+
+
 def test_locked_group_does_not_invoke_manager_and_independent_group_can_update(tmp_path):
     from symbiosis_brain.update.runner import update_existing
 
@@ -228,6 +275,125 @@ def test_locked_group_does_not_invoke_manager_and_independent_group_can_update(t
                              locked=lambda target, *_: ('synthetic running server',) if target.package == package else ())
     assert {g.state for g in result.groups} == {'needs_action', 'installed'}
     assert snapshot(package.parent.parent) == before
+
+
+def test_preflight_sees_later_group_and_combines_lock_with_approval(tmp_path):
+    from symbiosis_brain.update.runner import update_existing
+
+    m, roots, package = first_hop(tmp_path)
+    other, other_pkg = runtime(tmp_path / 'other')
+    put(other_pkg / SKILL, b'edited packaged skill\n')
+    second = dump(tmp_path / 'other.json', {'mcpServers': {
+        'symbiosis-brain': binding(other, tmp_path / 'vault')}})
+    roots = replace(roots, mcp_configs=(*roots.mcp_configs, second))
+    checked = set()
+
+    def locked(target, *_):
+        checked.add(target.package)
+        return ('synthetic external lock',) if target.package == other_pkg else ()
+
+    def manager(*_):
+        assert checked == {package, other_pkg}
+        return fake_install(package)
+
+    result = update_existing(m, roots, manager=manager, locked=locked)
+    assert {g.state for g in result.groups} == {'installed', 'needs_action'}
+    blocked = next(g for g in result.groups if g.state == 'needs_action')
+    assert blocked.approvals[0].path == other_pkg / SKILL
+    assert 'synthetic external lock' in blocked.detail
+
+
+@pytest.mark.parametrize('pinned', [False, True])
+def test_uv_command_constrains_target_without_creating_a_new_pin(tmp_path, pinned):
+    from symbiosis_brain.update.inventory import inspect_existing
+    from symbiosis_brain.update.runner import _command
+
+    m, roots, _ = first_hop(tmp_path)
+    target = inspect_existing(m, roots).groups[0].runtimes[0]
+    target = replace(target, layout='uv-tool', pinned=pinned)
+    uv = put(tmp_path / 'uv.exe', b'synthetic executable')
+    cmd = _command(target, '0.7.7', uv)
+    assert cmd[-1] == 'symbiosis-brain==0.7.7'
+    assert cmd[2:4] == (('tool', 'install') if pinned else ('pip', 'install'))
+    if not pinned:
+        assert cmd[cmd.index('--python') + 1] == str(target.python)
+    assert cmd[cmd.index('--default-index') + 1] == 'https://pypi.org/simple'
+    assert '--no-config' in cmd
+    assert '--no-sources' in cmd
+
+
+def test_update_ignores_unchanged_custom_global_instructions(tmp_path):
+    import os
+
+    from symbiosis_brain import install_lib
+    from symbiosis_brain.update.inventory import Source
+    from symbiosis_brain.update.runner import update_existing
+    from tests.test_update_inventory import digest
+
+    m, roots, package = first_hop(tmp_path, claude=True)
+    profile = roots.home / '.claude'
+    template = 'templates/claude-md-block.md'
+    raw_block = (Path(__file__).resolve().parents[1] / template).read_bytes().replace(b'\r\n', b'\n')
+    m.sources[template] = Source(digest(raw_block), digest(raw_block))
+    m.adapter_files['claude-code'] += (template,)
+    put(package / template, raw_block)
+    instructions = put(profile / 'CLAUDE.md', b'Custom global rules only.\r\n')
+    settings = dump(profile / 'settings.json', {
+        'env': {'SYMBIOSIS_BRAIN_VAULT': str(tmp_path / 'vault'),
+                'SYMBIOSIS_BRAIN_TOOLS': str(package),
+                'SYMBIOSIS_BRAIN_PYTHON': str(package.parent.parent.parent / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python'))},
+        'permissions': {'allow': install_lib.SB_PERMISSIONS},
+        'statusLine': {'type': 'command', 'command': 'bash ~/.claude/hooks/sb-statusline.sh', 'refreshInterval': 23},
+        'hooks': install_lib._hooks_block('~/.claude/hooks')})
+    before = instructions.read_bytes(), settings.read_bytes()
+    result = update_existing(m, roots, manager=lambda *_: fake_install(package), locked=lambda *_: ())
+    assert result.groups[0].state == 'installed', result.groups[0]
+    assert (instructions.read_bytes(), settings.read_bytes()) == before
+    result = update_existing(m, roots, manager=lambda *_: pytest.fail('manager reran'), locked=lambda *_: ())
+    assert result.groups[0].state == 'no_change', result.groups[0]
+
+
+@pytest.mark.parametrize('defect', [None, 'tools', 'path', 'hooks'])
+def test_bare_claude_updates_only_proven_hook_runtime(tmp_path, defect):
+    import os
+    from zipfile import ZipFile
+
+    from symbiosis_brain import install_lib
+    from symbiosis_brain.update.runner import update_existing
+
+    m, roots, package = first_hop(tmp_path, claude=True)
+    bindir = package.parents[2] / ('Scripts' if os.name == 'nt' else 'bin')
+    python = bindir / ('python.exe' if os.name == 'nt' else 'python')
+    launcher = bindir / ('symbiosis-brain.exe' if os.name == 'nt' else 'symbiosis-brain')
+    script = b'#!' + os.fsencode(python) + b'\nfrom symbiosis_brain.entry_cli import main\n'
+    if os.name == 'nt':
+        put(launcher, b'MZ')
+        with ZipFile(launcher, 'a') as z:
+            z.writestr('__main__.py', script)
+    else:
+        put(launcher, script)
+    profile = roots.home / '.claude'
+    vault = tmp_path / 'vault'
+    reg = {'command': 'symbiosis-brain', 'args': ['serve', '--vault', str(vault)]}
+    if defect == 'path':
+        reg['env'] = {'Path': str(tmp_path / 'other')}
+    registry = dump(roots.home / '.claude.json', {'mcpServers': {'symbiosis-brain': reg}})
+    settings = dump(profile / 'settings.json', {
+        'env': {'SYMBIOSIS_BRAIN_PYTHON': str(python), 'SYMBIOSIS_BRAIN_VAULT': str(vault),
+                'SYMBIOSIS_BRAIN_TOOLS': str(tmp_path / 'other' if defect == 'tools' else package)},
+        'hooks': {} if defect == 'hooks' else install_lib._hooks_block('~/.claude/hooks'),
+        'permissions': {'allow': install_lib.SB_PERMISSIONS},
+        'statusLine': {'type': 'command', 'command': 'bash ~/.claude/hooks/sb-statusline.sh'}})
+    before = registry.read_bytes(), settings.read_bytes()
+    result = update_existing(m, roots, manager=lambda *_: fake_install(package), locked=lambda *_: ()).groups[0]
+    assert (registry.read_bytes(), settings.read_bytes()) == before
+    if defect is None:
+        assert result.state == 'installed', result.detail
+        assert result.clients[0].restart_required
+        assert any('MCP runtime not confirmed' in note for note in result.detail)
+    else:
+        assert result.state == 'needs_action'
+        assert (package.parent / 'symbiosis_brain-0.7.4.dist-info').is_dir()
 
 
 def test_manager_error_after_replacement_is_not_reported_as_rollback_or_rerun(tmp_path):

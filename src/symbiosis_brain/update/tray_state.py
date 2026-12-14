@@ -42,7 +42,8 @@ def presentation(status: releases.ReleaseStatus) -> dict:
     return {"installed": status.installed_version, "state": status.state,
             "target": status.available_version if available else None, "checked": status.checked_at,
             "release_url": status.release_url if available else None,
-            "prompt": f"Update Symbiosis Brain to {status.available_version} using {status.guide_url}." if available else None}
+            "prompt": (f"Run `symbiosis-brain update` for the {status.available_version} update. "
+                       "Report its result and any restart needed. If blocked, stop; do not repair manually.") if available else None}
 
 
 def snapshot(bindings: tuple[Binding, ...], *, claim: bool = False) -> dict:

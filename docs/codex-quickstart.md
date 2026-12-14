@@ -283,7 +283,7 @@ enable it to compensate for an unverified manual setup.
 
 ## 9. Update, disable and remove deliberately
 
-For an existing connection, follow [Updating Brain for v0.7.7](https://github.com/Krill113/symbiosis-brain/blob/v0.7.7/docs/updating-brain.md) before changing the package. The updater does not grant native hook trust or guess at unowned files. Recheck trust and skill discovery after the requested restart.
+From 0.7.8 use `symbiosis-brain update`. For the first update from 0.7.7 use the [one-time command](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md). The updater does not grant native hook trust or guess at unowned files. Recheck trust and skill discovery after the requested restart.
 
 To disable: use the native hook UI to disable the Brain hooks, then remove only
 the exact entries you added after comparing your backup. Do not restore an entire

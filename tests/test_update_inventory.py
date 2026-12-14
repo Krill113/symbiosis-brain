@@ -603,9 +603,9 @@ def test_packaged_helper_reads_all_open_code_jsonc_roots(tmp_path, packaged_help
 def test_helper_manifest_contract(tmp_path, packaged_helper):
     with zipfile.ZipFile(packaged_helper) as z:
         assert any(p.endswith('/jsonc-parser/LICENSE.md') for p in z.namelist())
-        m = json.loads(z.read('symbiosis_brain/data/update-v0.7.7.json'))
-    assert (m['starting_version'], m['target']) == ('0.7.6', '0.7.7')
-    assert m['old_wheel_sha256'] == 'c37e61066aeb892d1994e0516309be488fbfd35fa9fc425263251174f301fc9d'
+        m = json.loads(z.read('symbiosis_brain/data/update-v0.7.8.json'))
+    assert (m['starting_version'], m['target']) == ('0.7.7', '0.7.8')
+    assert m['old_wheel_sha256'] == 'c5aed5e357ebbd3377b7030aee6dce767b8b0b70a388b97c558d85d6dddc9b1f'
     assert m['sources']['skills/brain-autolearn/references/action-rule-recipe.md']['old']
     # This release keeps the directory registration and does not rewrite its receipt.
     for key in ('opencode/server.ts', 'opencode/tui.tsx'):

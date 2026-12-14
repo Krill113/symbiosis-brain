@@ -173,6 +173,44 @@ jobs:
       # setup) resolves hooks/skills/templates relative to the repo tree and
       # would never notice the wheel is missing them — this step is the only
       # one that can.
+      - name: Upgrade a published pip installation and verify a second run
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d)
+          uv build --wheel --out-dir "$root/wheels"
+          uv venv --seed --python 3.13 "$root/old"
+          old="$root/old/bin"
+          export HOME="$root/home" USERPROFILE="$root/home" SYMBIOSIS_BRAIN_VAULT="$root/vault"
+          mkdir -p "$HOME" "$root/vault"
+          "$old/python" -I -m pip --isolated install --disable-pip-version-check -q 'symbiosis-brain==0.7.7'
+          "$old/symbiosis-brain" setup claude-code --vault "$root/vault"
+          .venv/bin/python -I tools/build_update_helper.py --out "$root"
+          .venv/bin/python -I - "$root" <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          sys.path.insert(0, str(next(root.glob('*.pyz'))))
+          from symbiosis_brain.update import runner, inspect_cli, inventory
+          home = Path.home()
+          assert home == root / 'home'
+          registry = {'command': 'symbiosis-brain', 'args': ['serve', '--vault', str(root / 'vault')]}
+          (home / '.claude.json').write_text(json.dumps({'mcpServers': {'symbiosis-brain': registry}}), encoding='utf-8')
+          rules = home / '.claude/CLAUDE.md'
+          custom = b'## Symbiosis Brain\nLocal instructions\n'
+          rules.write_bytes(custom)
+          def install(command, env, cwd):
+              # The candidate is not on PyPI yet. Resolve only its wheel locally.
+              assert command[1:5] == ('-I', '-m', 'pip', '--isolated')
+              return runner._manager((*command, '--no-index', '--find-links', str(root / 'wheels')), env, cwd)
+          for expected in ('installed', 'no_change'):
+              report = runner.update_existing(inventory.bundled_manifest(), inspect_cli.profile_roots(), manager=install)
+              assert [g.state for g in report.groups] == [expected], report
+              assert rules.read_bytes() == custom
+              print(expected, subprocess.check_output([root / 'old/bin/symbiosis-brain', '--version']).strip())
+          PY
+
       - name: Install-smoke (wheel -> isolated venv -> setup/doctor/serve)
         shell: bash
         run: |

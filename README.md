@@ -122,7 +122,15 @@ In Claude Code, OpenCode, or Codex, set `SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT` to
 
 ## Updating Brain
 
-Your agent can tell you when an update is available. On Windows, look for the brain icon in the system tray. To move from 0.7.6 to 0.7.7, start with the [official guide for v0.7.7](https://github.com/Krill113/symbiosis-brain/blob/v0.7.7/docs/updating-brain.md) before replacing the package.
+From **0.7.8** on, click **Update Brain** in the Windows tray when an update is available, or run `symbiosis-brain update`. Prefer chat? Ask your agent to run that command and report the result. No agent is required.
+
+**On 0.7.7?** The button and command aren't in that release yet. For a standard uv install, run this once:
+
+```sh
+uvx --isolated --python 3.13 --no-config --default-index https://pypi.org/simple --from symbiosis-brain==0.7.8 symbiosis-brain update --bootstrap
+```
+
+[Other installations and update results](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md)
 
 ## Further reading
 

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.8] — 2026-12-14
+
+- Run `symbiosis-brain update` or select **Update Brain** in the Windows tray. The optional agent request now asks for the same command, not a manual installation procedure.
+- Check existing connections before applying changes. Preserve custom global instructions when the release doesn't change the template, and keep unpinned uv installations unpinned.
+- The [0.7.7 → 0.7.8 guide](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md) includes the one-time command for clients that predate `update`.
+
 ## [0.7.7] — 2026-12-13
 
 - OpenCode now matches tool suggestions against the current user request instead of sending the matcher an empty query.

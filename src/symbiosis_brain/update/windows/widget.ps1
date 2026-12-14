@@ -76,6 +76,7 @@ try {
     $chooser.DropDownStyle = 'DropDownList'
     $notes = MakeControl LinkLabel "&What's new"
     $notes.LinkColor = $plum
+    $install = MakeControl Button '&Update Brain'
     $copy = MakeControl Button '&Copy request for agent'
     $footer = MakeControl Panel ''
     $footer.BackColor = [Drawing.ColorTranslator]::FromHtml('#faf5f2')
@@ -87,13 +88,13 @@ try {
         $notes.LinkColor = [Drawing.SystemColors]::HotTrack
     } else {
         $form.Opacity = 0.97
-        foreach ($button in $hide, $copy, $folder, $check) {
+        foreach ($button in $hide, $install, $copy, $folder, $check) {
             $button.FlatStyle = 'Flat'
             $button.FlatAppearance.BorderColor = [Drawing.ColorTranslator]::FromHtml('#d5c6c1')
             $button.BackColor = [Drawing.ColorTranslator]::FromHtml('#fffcf8')
         }
-        $copy.BackColor = $berry
-        $copy.ForeColor = [Drawing.Color]::White
+        $install.BackColor = $berry
+        $install.ForeColor = [Drawing.Color]::White
     }
 
     function LayoutWidget([int]$dpi, [bool]$update, [bool]$lastCheck, [bool]$choose) {
@@ -126,7 +127,7 @@ try {
         }
         $chooser.Visible = $choose
         $checked.Visible = $lastCheck -and -not $update
-        $notes.Visible = $copy.Visible = $update
+        $notes.Visible = $copy.Visible = $install.Visible = $update
         if ($choose) {
             $y += $gap
             $chooser.SetBounds($pad, $y, $inner, $chooser.PreferredHeight)
@@ -136,6 +137,8 @@ try {
             $y += $gap
             $notes.SetBounds($pad, $y, $inner, $notes.PreferredHeight)
             $y += $notes.Height + $gap
+            $install.SetBounds($pad, $y, $inner, $actionHeight)
+            $y += $actionHeight + $gap
             $copy.SetBounds($pad, $y, $inner, $actionHeight)
             $y += $actionHeight
         } elseif ($lastCheck) {
@@ -233,25 +236,34 @@ try {
     function CheckDue($now, $deadline, $stamp, $previous, [bool]$opened) {
         return ($opened -or $now -ge $deadline -or $stamp -ne $previous)
     }
-    function StartCheck([bool]$refresh, [string]$folderId = '') {
+    function StartCheck([bool]$refresh, [string]$folderId = '', [switch]$Apply) {
         if ($script:job) { return }
         $proc = New-Object Diagnostics.Process
         $proc.StartInfo.FileName = $Python
-        $proc.StartInfo.Arguments = '-I -m symbiosis_brain.update.tray_state "' + $State + '"'
-        if ($refresh) { $proc.StartInfo.Arguments += ' --refresh' }
-        if ($script:origin) { $proc.StartInfo.Arguments += ' --no-balloon' }
-        if ($folderId -cmatch '^[0-9a-f]{64}$') { $proc.StartInfo.Arguments += ' --folder ' + $folderId }
+        if ($Apply) {
+            $proc.StartInfo.Arguments = '-I -m symbiosis_brain.update.command --tray'
+            $proc.StartInfo.StandardOutputEncoding = [Text.Encoding]::UTF8
+        } else {
+            $proc.StartInfo.Arguments = '-I -m symbiosis_brain.update.tray_state "' + $State + '"'
+            if ($refresh) { $proc.StartInfo.Arguments += ' --refresh' }
+            if ($script:origin) { $proc.StartInfo.Arguments += ' --no-balloon' }
+            if ($folderId -cmatch '^[0-9a-f]{64}$') { $proc.StartInfo.Arguments += ' --folder ' + $folderId }
+        }
         $proc.StartInfo.WorkingDirectory = $State
         $proc.StartInfo.UseShellExecute = $false
         $proc.StartInfo.CreateNoWindow = $true
         $proc.StartInfo.RedirectStandardOutput = $true
         try {
             [void]$proc.Start()
-            $script:job = @{ process=$proc; output=$proc.StandardOutput.ReadToEndAsync(); folder=$folderId }
-            $check.Enabled = $false
-            $folder.Enabled = $false
-        } catch { $proc.Dispose(); $status.Text = 'Could not start the check' }
+            $script:job = @{ process=$proc; output=$proc.StandardOutput.ReadToEndAsync(); folder=$folderId; apply=[bool]$Apply }
+            $install.Enabled = $check.Enabled = $folder.Enabled = $false
+            if ($Apply) { $status.Text = 'Updating Brain...'; $chooser.Enabled = $false }
+        } catch { $proc.Dispose(); $status.Text = 'Could not start Brain' }
     }
+    $install.Add_Click({
+        $row = $script:rows | Where-Object { $_.id -eq $script:selected } | Select-Object -First 1
+        if ($row.target) { StartCheck $false -Apply }
+    })
     $check.Add_Click({ StartCheck $true })
     $timer = New-Object Windows.Forms.Timer
     $timer.Interval = 250
@@ -273,6 +285,17 @@ try {
         }
         if (-not $script:job.process.HasExited -or -not $script:job.output.IsCompleted) { return }
         try {
+            if ($script:job.apply) {
+                # The external updater inherits stdout; EOF, not launcher exit, signals completion.
+                $message = $script:job.output.Result.Trim()
+                if (-not $message) { $message = 'No update result. Run symbiosis-brain update to check.' }
+                $script:reload = $true
+                # A modal dialog pumps messages, including this timer's next tick.
+                $timer.Stop()
+                try { [void][Windows.Forms.MessageBox]::Show($form, $message, 'Symbiosis Brain update') }
+                finally { $timer.Enabled = $true }
+                return
+            }
             if ($script:job.process.ExitCode -ne 0) { return }
             $view = $script:job.output.Result | ConvertFrom-Json
             if ($script:job.folder) {
@@ -304,7 +327,12 @@ try {
                 $tray.ShowBalloonTip(5000)
             }
         } catch { $status.Text = 'Could not check for updates' }
-        finally { $script:updatingChoices = $false; $script:job.process.Dispose(); $script:job = $null; $check.Enabled = $true }
+        finally {
+            $script:updatingChoices = $false
+            $script:job.process.Dispose()
+            $script:job = $null
+            $chooser.Enabled = $install.Enabled = $check.Enabled = $true
+        }
     })
     $script:next = $script:nextPoll = [DateTime]::UtcNow
     $script:reload = $false

@@ -43,7 +43,8 @@ def presentation(status: releases.ReleaseStatus) -> dict:
             "target": status.available_version if available else None, "checked": status.checked_at,
             "release_url": status.release_url if available else None,
             "prompt": (f"Run `symbiosis-brain update` for the {status.available_version} update. "
-                       "Report its result and any restart needed. If blocked, stop; do not repair manually.") if available else None}
+                       "Read stdout through EOF (Windows exit 3 means handoff). Report the final result "
+                       "and any restart needed. If blocked, stop; do not repair manually.") if available else None}
 
 
 def snapshot(bindings: tuple[Binding, ...], *, claim: bool = False) -> dict:

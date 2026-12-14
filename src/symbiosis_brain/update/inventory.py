@@ -106,7 +106,8 @@ class Connection:
     resources: list[Resource] = field(default_factory=list)
     blockers: list[Issue] = field(default_factory=list)
     registered_vault: Path | None = None
-    opencode_repair: bool = False  # Registration evidence only, not updater ownership.
+    opencode_repair: bool = False
+    hook_runtime_only: bool = False  # Registration evidence only, not updater ownership.
 
 
 @dataclass(frozen=True)
@@ -168,7 +169,7 @@ def load_manifest(path: Path) -> Manifest:
 
 
 def bundled_manifest() -> Manifest:
-    return _parse_manifest(files("symbiosis_brain").joinpath("data", "update-v0.7.7.json").read_bytes())
+    return _parse_manifest(files("symbiosis_brain").joinpath("data", "update-v0.7.8.json").read_bytes())
 
 
 def _parse_manifest(raw: bytes) -> Manifest:
@@ -437,13 +438,14 @@ def _resource(c: Connection, path: Path, name: str, source: Source, *, packaged:
             return
         raw = _optional(physical if allowed_link else path)
         observed = _sha(raw) if raw is not None else None
-        target_match = observed == source.target or (raw is not None and not name.startswith("opencode/")
-                                                     and _sha(raw.replace(b"\r\n", b"\n")) == source.target)
+        normalized = (_sha(raw.replace(b"\r\n", b"\n"))
+                      if raw is not None and not name.startswith("opencode/") else observed)
+        target_match = source.target in (observed, normalized)
         if observed is None:
             state = "missing"
         elif allowed_link:
             state = "linked-package"
-        elif observed == source.old:
+        elif source.old in (observed, normalized):
             state = "baseline"
         elif target_match:
             state = "target"
@@ -545,7 +547,7 @@ def _newer_than_target(runtime: Runtime, m: Manifest) -> bool:
 
 
 def _connection(m: Manifest, roots: ProfileRoots, adapter: str, profile: Path, source: Path,
-                name: str, spec: object) -> Connection:
+                name: str, spec: object, *, allow_hook_runtime: bool = False) -> Connection:
     c = Connection(adapter, profile, source, name)
     try:
         spec = _mapping(spec)
@@ -579,7 +581,24 @@ def _connection(m: Manifest, roots: ProfileRoots, adapter: str, profile: Path, s
         if not Path(command).is_absolute():
             if Path(command).name != command or Path(command).stem.lower() != _NAME:
                 raise ValueError("relative executable or wrapper")
+            if any(k.upper() in {"PATH", "PATHEXT"} for k in env):
+                raise ValueError("custom MCP executable search path")
             verified = roots.host_executables.get(source)
+            if (verified is None and allow_hook_runtime and name == _NAME and not c.blockers
+                    and spec.get("enabled", True) is True and not env):
+                settings = _mapping(_object(profile / "settings.json").get("env", {}))
+                if all(f"SYMBIOSIS_BRAIN_{key}" in settings for key in ("PYTHON", "TOOLS", "VAULT")):
+                    python = _abs(settings["SYMBIOSIS_BRAIN_PYTHON"])
+                    launcher = python.with_name(_NAME + (".exe" if os.name == "nt" else ""))
+                    if (roots.uv_tool_dir is not None and roots.uv_tool_bin_dir is not None
+                            and python.parent.parent == roots.uv_tool_dir / _NAME):
+                        launcher = roots.uv_tool_bin_dir / launcher.name
+                    runtime = _runtime(m, roots, launcher)
+                    if (runtime.python != python or runtime.package != _abs(settings["SYMBIOSIS_BRAIN_TOOLS"])
+                            or c.vault != _abs(settings["SYMBIOSIS_BRAIN_VAULT"])):
+                        raise ValueError("installed Claude hook runtime does not match settings")
+                    verified = launcher
+                    c.hook_runtime_only = True
             if verified is None:
                 if not portable and not c.blockers:
                     c.registered_vault = c.vault
@@ -620,7 +639,7 @@ def _entries(data: object):
 
 
 def _verify_claude_profile(c: Connection, m: Manifest, roots: ProfileRoots,
-                           project_roots: tuple[str | Path, ...]) -> None:
+                           project_roots: tuple[str | Path, ...], *, allow_settings_repair: bool = False) -> None:
     runtime = c.runtime
     assert runtime is not None
     settings_path = c.profile / "settings.json"
@@ -681,16 +700,20 @@ def _verify_claude_profile(c: Connection, m: Manifest, roots: ProfileRoots,
                 raise ValueError("another known settings file may override Brain settings")
         _mark_owned(c, settings_path, raw)
     except (OSError, ValueError) as exc:
-        c.blockers.append(Issue("claude-managed-settings-unverified", settings_path, str(exc)))
+        if not allow_settings_repair:
+            c.blockers.append(Issue("claude-managed-settings-unverified", settings_path, str(exc)))
 
+    template = "templates/claude-md-block.md"
+    source = m.sources.get(template)
+    if source is None or (source.old == source.target and not _newer_than_target(runtime, m)):
+        return
     try:
-        template = "templates/claude-md-block.md"
         block = _read(runtime.package / template).replace(b"\r\n", b"\n")
         instructions = _read(instructions_path)
         text = instructions.replace(b"\r\n", b"\n")
         marker = install_lib.CLAUDE_MD_MARKER.encode("utf-8")
-        source = m.sources.get(template)
-        if (source is None or _sha(block) != source.target or text.count(marker) != 1
+        expected = source.old if runtime.version == m.starting_version else source.target
+        if (_sha(block) != expected or text.count(marker) != 1
                 or b"\n" + block.rstrip(b"\n") + b"\n" not in b"\n" + text + b"\n"):
             raise ValueError("managed instruction block missing, stale or duplicate")
         _mark_owned(c, instructions_path, instructions)
@@ -699,9 +722,10 @@ def _verify_claude_profile(c: Connection, m: Manifest, roots: ProfileRoots,
 
 
 def _claude(m: Manifest, roots: ProfileRoots, source: Path, profile: Path, entries: object,
-            project_roots: tuple[str | Path, ...]):
+            project_roots: tuple[str | Path, ...], *, allow_hook_runtime: bool = False):
     for name, spec in _entries(entries):
-        c = _connection(m, roots, "claude-code", profile, source, name, spec)
+        c = _connection(m, roots, "claude-code", profile, source, name, spec,
+                        allow_hook_runtime=allow_hook_runtime)
         c.project_roots = project_roots
         settings = profile / "settings.json"
         _track(c, settings)
@@ -716,8 +740,9 @@ def _claude(m: Manifest, roots: ProfileRoots, source: Path, profile: Path, entri
             if path.startswith(("hooks/", "commands/")):
                 _resource(c, profile / path, path, m.sources[path])
         _skills(c, m, (profile / "skills",), copy=True)
-        if c.runtime is not None and _newer_than_target(c.runtime, m):
-            _verify_claude_profile(c, m, roots, project_roots)
+        if c.runtime is not None:
+            _verify_claude_profile(c, m, roots, project_roots,
+                                   allow_settings_repair=not c.hook_runtime_only and not _newer_than_target(c.runtime, m))
         yield c
 
 
@@ -725,7 +750,10 @@ def _claude_registry(m: Manifest, roots: ProfileRoots, profile: Path, source: Pa
     data = _object(source)
     projects = _mapping(data.get("projects", {}))
     # The user binding is inherited by projects; a local binding belongs to its own root.
-    yield from _claude(m, roots, source, profile, data.get("mcpServers"), (*roots.claude_projects, *projects))
+    global_entries = list(_entries(data.get("mcpServers")))
+    scoped = any(list(_entries(_mapping(project).get("mcpServers"))) for project in projects.values())
+    yield from _claude(m, roots, source, profile, data.get("mcpServers"), (*roots.claude_projects, *projects),
+                       allow_hook_runtime=(len(global_entries) == 1 and not scoped))
     for root, project in projects.items():
         yield from _claude(m, roots, source, profile, _mapping(project).get("mcpServers"), (root,))
 
@@ -816,7 +844,7 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
             package = c.runtime.package
             expected_skills = str(package / "skills")
             migration = (m.starting_version, m.target) == ("0.7.5", "0.7.6")
-            same_directory = (m.starting_version, m.target) == ("0.7.6", "0.7.7")
+            same_directory = m.starting_version in {"0.7.6", "0.7.7"}
             contract = migration or same_directory
             artifact = package / "opencode"
             server_path = artifact / "server.ts"

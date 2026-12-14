@@ -18,7 +18,9 @@ def test_prompt_has_only_target_and_tagged_guide(tmp_path):
         'https://github.com/Krill113/symbiosis-brain/blob/v0.7.6/docs/updating-brain.md',
         'https://github.com/Krill113/symbiosis-brain/releases/tag/v0.7.6')
     view = presentation(status)
-    assert view['prompt'] == f'Update Symbiosis Brain to 0.7.6 using {status.guide_url}.'
+    assert view['prompt'].startswith('Run `symbiosis-brain update`')
+    assert '0.7.6' in view['prompt'] and 'stop' in view['prompt']
+    assert 'https://' not in view['prompt']
     assert view['release_url'] == status.release_url
     assert 'vault' not in json.dumps(view)
     assert presentation(rs.ReleaseStatus('0.7.5', None, '0.7.6', None, 'stale'))['prompt'] is None
@@ -301,6 +303,26 @@ def test_packaged_winforms_controls_construct_hidden_without_notifying(tmp_path)
         if ($form.ClientSize -ne $size) { throw "layout grows on redraw at $dpi" }
         if ($update -le $normal -or $form.ClientSize.Height -le $update) { throw "empty rows at $dpi" }
     }
+    if (-not $install -or $install.Bounds.IntersectsWith($copy.Bounds)) { throw 'missing or overlapping update action' }
+    # Invoke the registered Click on hidden controls; PerformClick requires a visible parent.
+    $click = [Windows.Forms.Button].GetMethod('OnClick', [Reflection.BindingFlags]'Instance,NonPublic')
+    $script:rows = @([pscustomobject]@{ id='test'; target='0.7.9'; prompt='update' })
+    $script:selected = 'test'
+    $script:job = @{ process='checking' }
+    $click.Invoke($install, @([EventArgs]::Empty))
+    if ($script:job.process -ne 'checking') { throw 'started while checking' }
+    $script:job = $null
+    $click.Invoke($install, @([EventArgs]::Empty))
+    $worker = $script:job.process
+    $click.Invoke($install, @([EventArgs]::Empty))
+    StartCheck $false
+    if (-not $worker -or $worker -ne $script:job.process -or $install.Enabled -or $check.Enabled) { throw 'update not exclusive' }
+    if (-not $worker.WaitForExit(5000) -or $script:job.output.Result.Trim() -ne '123456') { throw 'worker not invoked' }
+    $tick = [Windows.Forms.Timer].GetMethod('OnTick', [Reflection.BindingFlags]'Instance,NonPublic')
+    $timer.Enabled = $true
+    $tick.Invoke($timer, @([EventArgs]::Empty))
+    $timer.Stop()
+    if ($script:shown -ne '123456' -or $script:job -or -not $install.Enabled) { throw 'update result was lost' }
     "hidden controls OK"
     ''')
     code = code.replace('[Windows.Forms.Application]::Run()', '')
@@ -324,6 +346,13 @@ $PSModuleAutoLoadingPreference = 'None'
 Import-Module -Name "$PSHOME/Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1",
                     "$PSHOME/Modules/Microsoft.PowerShell.Management/Microsoft.PowerShell.Management.psd1"
 ''')
+    # Never run the installed application in the control probe.
+    command = '-I -m symbiosis_brain.update.command --tray'
+    assert code.count(command) == 1
+    code = code.replace(command, '-I -c "print(123456)"')
+    dialog = "[void][Windows.Forms.MessageBox]::Show($form, $message, 'Symbiosis Brain update')"
+    assert code.count(dialog) == 1
+    code = code.replace(dialog, 'if ($timer.Enabled) { throw "nested update tick" }; $script:shown = $message')
     path = tmp_path / 'probe.ps1'
     path.write_text(code, encoding='utf-8')
     env = {k: os.environ[k] for k in ('SystemRoot', 'WINDIR') if k in os.environ}
@@ -336,7 +365,7 @@ Import-Module -Name "$PSHOME/Modules/Microsoft.PowerShell.Utility/Microsoft.Powe
     pwsh = inbox_powershell / 'powershell.exe'
     try:
         output = subprocess.run([str(pwsh), '-NoProfile', '-NonInteractive', '-STA', '-File', str(path),
-                                 '-Python', str(tmp_path / 'unused.exe'), '-State', str(tmp_path), '-Automatic'],
+                                 '-Python', sys.executable, '-State', str(tmp_path), '-Automatic'],
                                 cwd=tmp_path, env=env, encoding='utf-8', errors='replace', capture_output=True, timeout=15)
     except subprocess.TimeoutExpired as exc:
         pytest.fail(f'Hidden WinForms probe timed out: stdout={exc.stdout!r}; stderr={exc.stderr!r}', pytrace=False)

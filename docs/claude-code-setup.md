@@ -15,7 +15,7 @@ The setup adds a memory layer beside Claude Code's existing features. OpenCode a
 
 ## Upgrade or repair
 
-For a release install, follow [Updating Brain for v0.7.7](https://github.com/Krill113/symbiosis-brain/blob/v0.7.7/docs/updating-brain.md) before changing the package. The updater checks existing bindings and managed components; restart only as reported. On Windows it can ask you to close a process before retrying if that process holds the runtime open.
+From 0.7.8, run `symbiosis-brain update` or choose **Update Brain** in the Windows tray. [Updating from 0.7.7](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md) takes a different first command. Keep your global instructions; do not replace them to get an update through.
 
 For a developer-managed editable install, update the checkout, reinstall with `uv tool install --editable . --force` and use the checkout's existing repair procedure. `symbiosis-brain setup claude-code --repair` is a repair command, not the release update path.
 

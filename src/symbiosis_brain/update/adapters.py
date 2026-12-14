@@ -125,18 +125,19 @@ def plan_changes(group: Group, m: Manifest, roots: ProfileRoots) -> tuple[Change
 
     immutable = {r.physical for c in group.connections if c.disposition == "no-write" for r in c.resources}
     for c in group.connections:
-        if c.disposition == "no-write" or c.adapter == "mcp":
+        if c.runtime is None or c.disposition == "no-write" or c.adapter == "mcp":
             continue
-        assert c.runtime is not None
         if c.adapter == "claude-code":
             settings = c.profile / "settings.json"
             instructions = c.profile / "CLAUDE.md"
-            _claude_settings(c, _optional(settings), roots)
-            if "templates/claude-md-block.md" not in m.sources:
-                raise ValueError("manifest omits Claude instructions")
-            _instructions(_optional(instructions), _read(c.runtime.package / "templates/claude-md-block.md"))
-            add(c, settings, "claude-settings")
-            add(c, instructions, "instructions", "templates/claude-md-block.md")
+            if not any(r.path == settings and r.state == "owned" for r in c.resources):
+                _claude_settings(c, _optional(settings), roots)
+                add(c, settings, "claude-settings")
+            name = "templates/claude-md-block.md"
+            source = m.sources.get(name)
+            if source is not None and source.old != source.target:
+                _instructions(_optional(instructions), _read(c.runtime.package / name))
+                add(c, instructions, "instructions", name)
         elif c.adapter == "opencode":
             verify_opencode(c, m, allow_repair=True)
         elif c.adapter == "codex":

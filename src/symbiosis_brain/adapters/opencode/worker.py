@@ -84,6 +84,7 @@ def serve(
 
 def _service_factory(
     vault_path: str | None, emit_baseline: Callable[[dict], None] | None = None,
+    *, shared_vault: str | None = None,
 ) -> Callable[[str], Callable[[ContextRequest], ContextResult]]:
     def factory(role: str) -> Callable[[ContextRequest], ContextResult]:
         from pathlib import Path
@@ -198,13 +199,12 @@ def _service_factory(
 
                         capture = None
                         if (emit_baseline is not None and request.origin == "user"
-                                and request.scope != "global" and request.boundary
-                                and os.environ.get("SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT")):
+                                and request.scope != "global" and request.boundary):
                             try:
                                 from symbiosis_brain import cross_project
                                 from symbiosis_brain.retrieval_log import SERVICE_QUERY_PREFIXES
 
-                                if (cross_project.enabled() and len(request.query.strip()) >= 15
+                                if (cross_project.authorized(vault, shared_vault) and len(request.query.strip()) >= 15
                                         and not request.query.lstrip().startswith(('/', *SERVICE_QUERY_PREFIXES))):
                                     capture = cross_project.Capture()
                                     engine._prompt_query_capture = capture.vectors
@@ -239,7 +239,7 @@ def _service_factory(
                                     capture.completed = True
                                     visible = '\n'.join(block.id for block in blocks)
                                     suffix = cross_project.hints(vault, request.scope, request.query, capture,
-                                                                 visible, ("user",), deadline)
+                                                                 visible, ("user",), deadline, shared_vault=shared_vault)
                         except Exception:
                             pass
                         return result(request, suffix=suffix if time.monotonic() < deadline else "")
@@ -263,7 +263,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--worker", action="store_true", required=True)
     parser.add_argument("--role", choices=("control", "retrieval"), required=True)
     parser.add_argument("--vault", required=True)
+    parser.add_argument("--shared-recall-vault")
     args = parser.parse_args(argv)
     os.environ["SYMBIOSIS_BRAIN_VAULT"] = args.vault
     output = sys.stdout.buffer
-    return serve(sys.stdin.buffer, output, _service_factory(args.vault, lambda frame: _write_frame(output, frame)), role=args.role)
+    return serve(sys.stdin.buffer, output,
+                 _service_factory(args.vault, lambda frame: _write_frame(output, frame),
+                                  shared_vault=args.shared_recall_vault), role=args.role)

@@ -170,6 +170,14 @@ def verify_opencode(c: Connection, m: Manifest, *, allow_repair: bool = False) -
     if (m.starting_version, m.target) in {("0.7.5", "0.7.6"), ("0.7.6", "0.7.7")}:
         if c.opencode_repair and not allow_repair:
             raise ValueError(f"OpenCode still owns the previous registration: {c.source}")
+    elif (m.starting_version, m.target) == ("0.7.8", "0.7.9"):
+        if c.opencode_repair:
+            raise ValueError(f"OpenCode still owns the previous registration: {c.source}")
+        # The installed receipt remains in place and pins these two files.
+        for path in ("opencode/server.ts", "opencode/tui.tsx"):
+            source = m.sources.get(path)
+            if path not in m.adapter_files[c.adapter] or source is None or not source.old or source.old != source.target:
+                raise ValueError(f"OpenCode receipt entrypoint cannot change: {path}")
     elif any(s.startswith("opencode/") and m.sources[s].old != m.sources[s].target for s in m.adapter_files[c.adapter]):
         raise ValueError("OpenCode payload changed; no proven in-place path")
 

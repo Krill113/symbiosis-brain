@@ -31,8 +31,6 @@ const modelSelection = (model: Model) => ({ modelID: model.id, providerID: model
 export async function wireV2Hooks(ctx: V2Context, hooks: AdapterHooks, onTools: (request: Request) => Promise<void> = async () => {}) {
   const controller = new AbortController()
   let events: Promise<void> | undefined
-  // Only the host launcher can attest the selected route; the draft has no effective endpoint or protocol.
-  const target = process.env.SYMBIOSIS_BRAIN_OPENCODE_STABLE_PREFIX_MODEL?.trim()
   const replay = createChronologicalContext()
   const prompts = new Map<string, { id: string; ready: boolean; root: boolean }>()
   const reset = (id: string) => { prompts.delete(id); replay.drop(id) }
@@ -48,11 +46,9 @@ export async function wireV2Hooks(ctx: V2Context, hooks: AdapterHooks, onTools: 
     // must not receive the local Python and vault paths for a remote shell.
     await ctx.session.hook('prompt', async ({ sessionID, messageID, prompt }) => {
       const pending = { id: messageID, ready: false, root: false }
-      if (target) {
-        prompts.delete(sessionID)
-        prompts.set(sessionID, pending)
-        if (prompts.size > 128) reset(prompts.keys().next().value!)
-      }
+      prompts.delete(sessionID)
+      prompts.set(sessionID, pending)
+      if (prompts.size > 128) reset(prompts.keys().next().value!)
       const session = await ctx.session.get({ sessionID }).catch(() => undefined)
       pending.root = session?.id === sessionID && !session.parentID
       const input = { sessionID, messageID, agent: session?.agent, model: session?.model && modelSelection(session.model) }
@@ -67,22 +63,28 @@ export async function wireV2Hooks(ctx: V2Context, hooks: AdapterHooks, onTools: 
       const pending = prompts.get(sessionID)
       if (hooks.prepareV2Context) {
         const admitted = request.messages?.findLast(message => message.role === 'user')?.id
-        const project = target && request.model && `${request.model.providerID}/${request.model.id}` === target
-          && pending?.ready && pending.root && request.messages
+        const project = pending?.ready && pending.root && request.messages
         let prepared: V2Preparation | undefined
         try {
           prepared = await hooks.prepareV2Context(sessionID, admitted)
-          if (prepared && project && prompts.get(sessionID) === pending) {
+          if (prompts.get(sessionID) !== pending) { replay.drop(sessionID); return }
+          if (prepared && pending && pending.id !== admitted) {
+            // A queued prompt has not entered this request yet.
+            const { bootstrap } = prepared
+            if (bootstrap && !request.system.some(part => part.text === bootstrap)) request.system.push({ type: 'text', text: bootstrap })
+            return
+          }
+          if (prepared && project) {
             const { bootstrap } = prepared
             const projected = replay.project(sessionID, pending.id, project, prepared)
             if (projected) {
-              if (!request.system.some(part => part.text === bootstrap)) request.system.push({ type: 'text', text: bootstrap })
+              if (bootstrap && !request.system.some(part => part.text === bootstrap)) request.system.push({ type: 'text', text: bootstrap })
               request.messages = projected
               return
             }
           } else replay.drop(sessionID)
         } catch { replay.drop(sessionID) }
-        if (!prepared || (project && prompts.get(sessionID) !== pending)) {
+        if (!prepared) {
           replay.drop(sessionID)
           return
         }

@@ -39,6 +39,15 @@ def test_public_order_filters_after_limit_and_reuses_vector(tmp_path, monkeypatc
         assert result.splitlines()[1:] == [f'- {paths[i]} — Evidence {i}' for i in (3, 4)]
         assert run(visible=paths[3]).splitlines()[1:] == [f'- {paths[4]} — Evidence 4']
         assert not run(active='wrong-model') and not run(budget=-1)
+        for raw, expected in [('wren\\patterns', [4]), ('wren/patterns/', [4]), ('wren/pattern', [3, 4]), ('../patterns', [])]:
+            monkeypatch.setenv('SYMBIOSIS_BRAIN_CROSS_PROJECT_EXCLUDE_FOLDERS', raw)
+            result = run()
+            assert result.splitlines()[1:] == [f'- {paths[i]} — Evidence {i}' for i in expected]
+        import os
+        from symbiosis_brain.cross_project import _exclusions
+        monkeypatch.setenv('SYMBIOSIS_BRAIN_CROSS_PROJECT_EXCLUDE_FOLDERS', 'wren/straße')
+        assert not os.path.normcase('wren/strasse/note.md').startswith(_exclusions()[1])
+        monkeypatch.delenv('SYMBIOSIS_BRAIN_CROSS_PROJECT_EXCLUDE_FOLDERS')
         (vault / paths[4]).write_text('stale after indexing', encoding='utf8')
         assert not run(visible=paths[3])  # never refill from row six
     finally:

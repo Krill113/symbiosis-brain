@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.9] — 2026-12-15
+
+- Relevant notes from other projects can appear automatically in a verified shared vault. The launcher can disable cross-project hints or exclude source projects and folders without changing local recall or explicit memory access.
+- OpenCode v2 can keep the earlier prompt stable when guidance can be delivered safely at the current conversation boundary. Other cases retain the existing delivery path.
+- Update a published 0.7.8 installation with `symbiosis-brain update` or **Update Brain** in the Windows tray. See the [tagged update guide](https://github.com/Krill113/symbiosis-brain/blob/v0.7.9/docs/updating-brain.md).
+
 ## [0.7.8] — 2026-12-14
 
 - Run `symbiosis-brain update` or select **Update Brain** in the Windows tray. The optional agent request now asks for the same command, not a manual installation procedure.

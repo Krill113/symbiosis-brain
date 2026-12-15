@@ -253,9 +253,7 @@ if grep -q -- "--scope alpha-net" "$ARGS_FILE" 2>/dev/null; then t "scope resolv
 if [[ "$out" == *"scope=alpha-net"* ]]; then t "header names the resolved scope" PASS; else t "header names the resolved scope" FAIL; fi
 rm -rf "$TMPBIN"
 
-# Test 15: nothing resolvable -> no --scope flag at all (search every scope) and a
-# header that says so. The old code passed --scope global here, a hard filter that
-# hid every project note.
+# Test 15: when cwd carries no scope, automatic recall searches only global.
 cleanup
 echo "10" > "$PCT_FILE"
 printf '%s\t%s\n' "10" "${EPOCHSECONDS:-$(date +%s)}" > "$WORK/brain-context-state-${SESSION_ID}"
@@ -274,8 +272,8 @@ out=$(echo "$bare_input" | SYMBIOSIS_BRAIN_RECALL_ENABLED=true \
   SYMBIOSIS_BRAIN_TOOLS="$WORK/fake-tools" SYMBIOSIS_BRAIN_VAULT="$WORK/fake-vault" \
   SYMBIOSIS_BRAIN_RULES_ENABLED=false SYMBIOSIS_BRAIN_SCOPE= \
   SB_TEST_ARGS_FILE="$ARGS_FILE" PATH="$TMPBIN:$PATH" bash "$HOOK" prompt-check 2>/dev/null)
-if [ -s "$ARGS_FILE" ] && ! grep -q -- "--scope" "$ARGS_FILE"; then t "unresolved scope omits the --scope flag" PASS; else t "unresolved scope omits the --scope flag" FAIL; fi
-if [[ "$out" == *"scope=all*"* ]]; then t "header marks an unresolved scope" PASS; else t "header marks an unresolved scope" FAIL; fi
+if grep -q -- "--scope global" "$ARGS_FILE"; then t "unresolved cwd passes global scope" PASS; else t "unresolved cwd passes global scope" FAIL; fi
+if [[ "$out" == *"scope=global"* ]]; then t "header names global fallback" PASS; else t "header names global fallback" FAIL; fi
 rm -rf "$TMPBIN"
 
 echo ""

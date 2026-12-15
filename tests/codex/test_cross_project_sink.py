@@ -55,7 +55,9 @@ raise SystemExit(supervisor.run_cli(sys.argv[1:]))
                 state_path(request['session_id'])
         owned=env | {k: str(case) for k in ('HOME','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','TMPDIR','CODEX_HOME')}
         payload=request if source is None else request | {'source': source}
-        reply=subprocess.run(command, input=json.dumps(payload).encode(), env=owned | {'SYMBIOSIS_BRAIN_CROSS_PROJECT':flag}, cwd=project, capture_output=True, timeout=17, check=True)
+        if flag in ('0', '1'):
+            owned['SYMBIOSIS_BRAIN_CROSS_PROJECT'] = flag
+        reply=subprocess.run(command, input=json.dumps(payload).encode(), env=owned, cwd=project, capture_output=True, timeout=17, check=True)
         return json.loads(reply.stdout)['hookSpecificOutput']['additionalContext']
     off=run('0')
     assert 'Local packing policy.' in off
@@ -63,3 +65,13 @@ raise SystemExit(supervisor.run_cli(sys.argv[1:]))
     assert on.startswith(off+'\n\n[external memory')
     assert 'other/wiki/rotor.md' in on
     assert run('1','system') == off
+    env.pop('SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT')
+    assert run('default') == on
+    env['SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT'] = str(state)
+    assert run('wrong-pin') == off
+    env.pop('SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT')
+    env['SYMBIOSIS_BRAIN_CROSS_PROJECT_EXCLUDE_SCOPES'] = 'other'
+    assert run('excluded') == off
+    env.pop('SYMBIOSIS_BRAIN_CROSS_PROJECT_EXCLUDE_SCOPES')
+    (project/'CLAUDE.md').write_text('<!-- symbiosis-brain v1: scope=toy, status=draft -->\n', encoding='utf-8')
+    assert run('draft') == off

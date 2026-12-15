@@ -69,8 +69,8 @@
     },
     {
       "path": "src/chronological-context.ts",
-      "sha256": "e9bf8550be5d265b9f30edcc27a5943e3d25ff34ba7d4e75a3153f4ef70062b2",
-      "size": 5047
+      "sha256": "6a5ba9da51fb5dfe45b97e7133c429e41207dbea9dd22b3eb3a1b111bb5fe872",
+      "size": 5298
     },
     {
       "path": "src/coordinator.ts",
@@ -93,6 +93,11 @@
       "size": 12081
     },
     {
+      "path": "src/recall-binding.ts",
+      "sha256": "2e7f1ac8ecbfea7cb6d4f84f11e189fedd5df8b284a00bea19a6d8d32854de2a",
+      "size": 4198
+    },
+    {
       "path": "src/save-checkpoint.ts",
       "sha256": "ea29b3786585ef982dad5f5121f40435b8167c28fe516836ea60f5616767be47",
       "size": 9486
@@ -104,8 +109,8 @@
     },
     {
       "path": "src/server-v2.ts",
-      "sha256": "6ae0b8b98bc148fa349f77d1276da48d38de80f9d89a59f67102f627a03f183a",
-      "size": 8303
+      "sha256": "195994898fc691507599cf8718118d96378edcbe1ddf2cdf8c4e66863cf9e6be",
+      "size": 8329
     },
     {
       "path": "src/status-view.ts",
@@ -114,8 +119,8 @@
     },
     {
       "path": "src/worker-pool.ts",
-      "sha256": "8fabb7b782f811fa01600b68625b8186fd3d73d8ead8e00909d174a2baa0fdb7",
-      "size": 16489
+      "sha256": "c4a4903466e730644730a96a5db754514c3d3041d5808fc9c14fe27cffd362eb",
+      "size": 16807
     },
     {
       "path": "tui.tsx",
@@ -316,8 +321,8 @@
     },
     {
       "path": "src/chronological-context.ts",
-      "sha256": "e9bf8550be5d265b9f30edcc27a5943e3d25ff34ba7d4e75a3153f4ef70062b2",
-      "size": 5047
+      "sha256": "6a5ba9da51fb5dfe45b97e7133c429e41207dbea9dd22b3eb3a1b111bb5fe872",
+      "size": 5298
     },
     {
       "path": "src/coordinator.ts",
@@ -340,6 +345,11 @@
       "size": 12081
     },
     {
+      "path": "src/recall-binding.ts",
+      "sha256": "2e7f1ac8ecbfea7cb6d4f84f11e189fedd5df8b284a00bea19a6d8d32854de2a",
+      "size": 4198
+    },
+    {
       "path": "src/save-checkpoint.ts",
       "sha256": "ea29b3786585ef982dad5f5121f40435b8167c28fe516836ea60f5616767be47",
       "size": 9486
@@ -351,8 +361,8 @@
     },
     {
       "path": "src/server-v2.ts",
-      "sha256": "6ae0b8b98bc148fa349f77d1276da48d38de80f9d89a59f67102f627a03f183a",
-      "size": 8303
+      "sha256": "195994898fc691507599cf8718118d96378edcbe1ddf2cdf8c4e66863cf9e6be",
+      "size": 8329
     },
     {
       "path": "src/status-view.ts",
@@ -361,8 +371,8 @@
     },
     {
       "path": "src/worker-pool.ts",
-      "sha256": "8fabb7b782f811fa01600b68625b8186fd3d73d8ead8e00909d174a2baa0fdb7",
-      "size": 16489
+      "sha256": "c4a4903466e730644730a96a5db754514c3d3041d5808fc9c14fe27cffd362eb",
+      "size": 16807
     },
     {
       "path": "tui.tsx",

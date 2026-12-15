@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import type { Readable, Writable } from 'node:stream'
 import { parseWorkerFrame, type ContextRequest, type ContextResult, type Operation, type WorkerFrame } from './protocol.ts'
+import { installedRecallVault } from './recall-binding.ts'
 
 const REQUEST_DEADLINE_MS = 5_000
 const DISPOSE_GRACE_MS = 250
@@ -78,13 +79,17 @@ function degraded(req: ContextRequest, reason: string): ContextResult {
 }
 
 function makeSpawn(settings: WorkerPoolSettings): SpawnWorker {
-  // Layered MCP settings must not grant vault-wide access or re-enable the lane.
+  // Layered MCP settings must not change the launcher's cross-project policy.
   const env = { ...process.env }
+  const recallPolicy = new Set(['SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT', 'SYMBIOSIS_BRAIN_CROSS_PROJECT',
+    'SYMBIOSIS_BRAIN_CROSS_PROJECT_EXCLUDE_SCOPES', 'SYMBIOSIS_BRAIN_CROSS_PROJECT_EXCLUDE_FOLDERS'])
   for (const [key, value] of Object.entries(settings.env ?? {})) {
-    if (!['SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT', 'SYMBIOSIS_BRAIN_CROSS_PROJECT'].includes(key.toUpperCase())) env[key] = value
+    if (!recallPolicy.has(key.toUpperCase())) env[key] = value
   }
+  const sharedVault = installedRecallVault(settings)
   return (role) => spawn(settings.pythonExe, [
     '-m', 'symbiosis_brain.adapters.opencode', '--worker', '--role', role, '--vault', settings.vault,
+    ...(sharedVault ? ['--shared-recall-vault', sharedVault] : []),
   ], {
     cwd: settings.packageDir,
     env,

@@ -600,12 +600,42 @@ def test_packaged_helper_reads_all_open_code_jsonc_roots(tmp_path, packaged_help
     assert snapshot(tmp_path) == before
 
 
+@pytest.mark.parametrize('case', ['official', 'other-version', 'entrypoint', 'missing-hash', 'unowned', 'repair'])
+def test_verify_opencode_release_transition(tmp_path, case):
+    from dataclasses import replace
+
+    from symbiosis_brain.update.adapters import verify_opencode
+    from symbiosis_brain.update.inventory import Connection, Resource, bundled_manifest
+
+    m = bundled_manifest()
+    assert (m.starting_version, m.target) == ('0.7.8', '0.7.9')
+    assert any(key.startswith('opencode/') and m.sources[key].old != m.sources[key].target
+               for key in m.adapter_files['opencode'])
+    paths = [tmp_path / 'command' / f'{name}.md' for name in ('brain-init', 'brain-save', 'brain-sync')]
+    if case != 'unowned':
+        paths.append(tmp_path / 'tui.json')
+    c = Connection('opencode', tmp_path, tmp_path / 'opencode.jsonc',
+                   resources=[Resource(path, path, 'owned') for path in paths],
+                   opencode_repair=case == 'repair')
+    if case == 'other-version':
+        m = replace(m, target='0.7.10')
+    if case in {'entrypoint', 'missing-hash'}:
+        key = 'opencode/server.ts' if case == 'entrypoint' else 'opencode/tui.tsx'
+        changed = replace(m.sources[key], old=None if case == 'missing-hash' else '0' * 64)
+        m = replace(m, sources=m.sources | {key: changed})
+    if case == 'official':
+        verify_opencode(c, m)
+    else:
+        with pytest.raises(ValueError):
+            verify_opencode(c, m, allow_repair=True)
+
+
 def test_helper_manifest_contract(tmp_path, packaged_helper):
     with zipfile.ZipFile(packaged_helper) as z:
         assert any(p.endswith('/jsonc-parser/LICENSE.md') for p in z.namelist())
-        m = json.loads(z.read('symbiosis_brain/data/update-v0.7.8.json'))
-    assert (m['starting_version'], m['target']) == ('0.7.7', '0.7.8')
-    assert m['old_wheel_sha256'] == 'c5aed5e357ebbd3377b7030aee6dce767b8b0b70a388b97c558d85d6dddc9b1f'
+        m = json.loads(z.read('symbiosis_brain/data/update-v0.7.9.json'))
+    assert (m['starting_version'], m['target']) == ('0.7.8', '0.7.9')
+    assert m['old_wheel_sha256'] == '65b27bade94af3b35d42634507aafd0f92e999985826f4252a9c2f1b3b558660'
     assert m['sources']['skills/brain-autolearn/references/action-rule-recipe.md']['old']
     # This release keeps the directory registration and does not rewrite its receipt.
     for key in ('opencode/server.ts', 'opencode/tui.tsx'):

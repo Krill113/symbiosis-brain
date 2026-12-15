@@ -11,6 +11,7 @@ Symbiosis Brain gives your AI agent a lasting memory of your work together. Over
 - 🧠 **It gets to know you.** Your assistant remembers your preferences, your project goals, and the reasons behind your decisions.
 - ⏱️ **Less time explaining, more time doing.** Short hints help your agent pick up where you left off. You can spend less of your usage allowance piecing together old conversations.
 - 💡 **It remembers when it matters.** While your agent works, Brain can point it to a past mistake, a solution that worked, or the right tool for the job. You don’t have to ask it to look.
+- 🔗 **It connects the dots.** Your assistant can [apply lessons from one project to another](#cross-project-recall) when they share a memory folder.
 - 📈 **It learns from experience.** If a mistake keeps coming up, your agent can suggest a rule to prevent it. If a task becomes routine, it can offer to automate it.
 - 🔒 **Your memory stays yours.** Your notes live on your computer. You can read them, edit them, and keep using them if you change agents or AI models.
 
@@ -20,19 +21,9 @@ Symbiosis Brain gives your AI agent a lasting memory of your work together. Over
 
 [Get started](#get-started) · [See how it learns](#how-your-agent-learns)
 
-![Claude Code, Codex, and OpenCode as original cartoon characters wearing matching brain hats.](docs/images/brain-hats.svg)
+![Claude Code, Codex, and OpenCode as original cartoon characters wearing matching brain hats.](https://raw.githubusercontent.com/Krill113/symbiosis-brain/main/docs/images/brain-hats.svg)
 
 ## What that looks like
-
-### A mistake you only have to explain once
-
-> **Last month:** Your assistant counted a few orders twice. You spotted the problem: the spreadsheet has one row per item, not one row per order. Your assistant saved the fix.
->
-> **Today, in a new chat:** “How many orders did we get this month?”
->
-> As your assistant works on the spreadsheet, Brain brings up the earlier correction. Your assistant checks the columns and counts each order number once, even when the order contains several items.
-
-You asked for a number. You didn’t have to remember the spreadsheet quirk or dig up last month’s chat.
 
 ### A weekly update that gets easier to write
 
@@ -42,9 +33,87 @@ You asked for a number. You didn’t have to remember the spreadsheet quirk or d
 >
 > **A few weeks later:** It notices it keeps pulling completed tasks from the same checklist. It suggests a small script to gather them. Next time, it can use that script and draft the update for you to review.
 
-![A real memory graph alongside an example preference: put decisions first in weekly updates.](docs/images/memory-in-practice.png)
+![A real memory graph alongside an example preference: put decisions first in weekly updates.](https://raw.githubusercontent.com/Krill113/symbiosis-brain/main/docs/images/memory-in-practice.png)
 
 *Left: a real Brain memory in Obsidian. Each dot is a note, and the lines connect related notes. Right: an example of a preference your assistant could remember for next week.*
+
+### More examples from everyday life
+
+<details>
+<summary>🏠 Choosing a dishwasher that fits the kitchen you planned months ago</summary>
+
+You planned your kitchen with your assistant and left a 45 cm opening for a dishwasher. Months later, in a new chat, you ask, “Which dishwasher should I buy?”
+
+Brain can bring up that measurement. Your assistant can check whether the plan changed and compare models that fit, even though you never mentioned the renovation.
+
+</details>
+
+<details>
+<summary>📊 Counting orders without repeating last month’s mistake</summary>
+
+> **Last month:** Your assistant counted a few orders twice. You spotted the problem: the spreadsheet has one row per item, not one row per order. Your assistant saved the fix.
+>
+> **Today, in a new chat:** “How many orders did we get this month?”
+>
+> As your assistant works on the spreadsheet, Brain brings up the earlier correction. Your assistant checks the columns and counts each order number once, even when the order contains several items.
+
+You asked for a number. You didn’t have to remember the spreadsheet quirk or dig up last month’s chat.
+
+</details>
+
+<details>
+<summary>💡 Troubleshooting a smart bulb with a clue from your router setup</summary>
+
+A month ago, you and your AI assistant set up a separate Wi-Fi network for smart devices. Today, you’re working together in a new chat to figure out why a new bulb won’t show up in your smart home app.
+
+Brain can bring up that earlier decision. Instead of asking you to explain your whole setup again, your assistant can start with a simple check: “Which Wi-Fi network did you connect the bulb to?”
+
+</details>
+
+<details>
+<summary>💻 Reusing a fix from another software project</summary>
+
+An update broke one app’s reports because a shared library changed how it reads dates. Your agent saved the fix and the versions it applied to.
+
+When another app starts dropping rows from its reports, Brain can surface that note. Your agent can check the library version and test the date format before trying the same fix.
+
+</details>
+
+*These examples use [cross-project recall](#cross-project-recall), on by default for projects that share a memory folder.*
+
+## Get started
+
+**Ask your agent to install Symbiosis Brain.** Open Claude Code, OpenCode, or Codex on your computer and paste this message:
+
+```text
+Please set up Symbiosis Brain
+for the app I’m using.
+Follow the official guide:
+https://github.com/Krill113/symbiosis-brain
+Use my existing client and profile.
+Tell me if I need to approve anything
+or restart the app.
+Check that the memory tools work.
+If my app supports automatic hints,
+check that one reaches my agent
+during a normal request.
+```
+
+**Prefer to set it up yourself?** Pick your app: [Claude Code](https://github.com/Krill113/symbiosis-brain/blob/main/docs/claude-code-setup.md) · [OpenCode (Windows setup)](https://github.com/Krill113/symbiosis-brain/blob/main/opencode/README.md#install) · [Codex](https://github.com/Krill113/symbiosis-brain/blob/main/docs/codex-quickstart.md).
+
+<details>
+<summary>Using another app that supports MCP?</summary>
+
+Symbiosis Brain is a local MCP memory server. Register `symbiosis-brain serve --vault <path>` in your app, using the path to your memory folder. Your agent can search, read, and write those notes. Connecting the server alone doesn’t add automatic hints or the learning workflow.
+
+</details>
+
+<details>
+<summary>Running a local model in OpenCode v2?</summary>
+
+In [OpenCode 2](https://github.com/Krill113/symbiosis-brain/blob/main/opencode/README.md#when-hints-appear), Brain normally places new hints after your message or the tool results. This lets the model reuse cached conversation history without a model-specific setting. If the app can’t safely reuse earlier messages, getting the current hint to your agent takes priority.
+
+</details>
 
 ## How your agent learns
 
@@ -67,40 +136,6 @@ Your agent needs the full `brain-save` skill and access to the files in your mem
 
 </details>
 
-## Get started
-
-**Ask your agent to install Symbiosis Brain.** Open Claude Code, OpenCode, or Codex on your computer and paste this message:
-
-```text
-Please set up Symbiosis Brain
-for the app I’m using.
-Follow the official guide:
-https://github.com/Krill113/symbiosis-brain
-Use my existing client and profile.
-Tell me if I need to approve anything
-or restart the app.
-Check that the memory tools work.
-If my app supports automatic hints,
-check that one reaches my agent
-during a normal request.
-```
-
-**Prefer to set it up yourself?** Pick your app: [Claude Code](docs/claude-code-setup.md) · [OpenCode (Windows setup)](opencode/README.md#install) · [Codex](docs/codex-quickstart.md).
-
-<details>
-<summary>Using another app that supports MCP?</summary>
-
-Symbiosis Brain is a local MCP memory server. Register `symbiosis-brain serve --vault <path>` in your app, using the path to your memory folder. Your agent can search, read, and write those notes. Connecting the server alone doesn’t add automatic hints or the learning workflow.
-
-</details>
-
-<details>
-<summary>Running a local model in OpenCode v2?</summary>
-
-On supported connections, Brain can deliver new hints without making the model process the whole conversation again. Follow the [stable prompt prefix setup](opencode/README.md#stable-prompt-prefix-for-local-opencode-v2-models). If the app can’t safely reuse earlier messages, getting the current hint to your agent takes priority.
-
-</details>
-
 ## Your memory stays yours
 
 You choose a folder for your notes. Brain calls it a *vault*. The notes are plain Markdown files you can read, edit, back up, or open in Obsidian.
@@ -111,12 +146,24 @@ You choose a folder for your notes. Brain calls it a *vault*. The notes are plai
 
 ### Cross-project recall
 
-By default, automatic hints come from the current project and your global notes. You can also let Brain suggest up to two short hints from other projects. Each includes the source so your agent can check whether it applies.
+> **Your projects may be separate. Your experience shouldn't be.**
+
+- **Connected projects.** When you change a shared library, a note from another project can remind your agent which apps depend on it.
+- **Reusable solutions.** A script or workaround from one project can give your agent a starting point in another.
+- **Shared lessons.** A past mistake can prompt your agent to check an assumption before repeating it elsewhere.
+
+When you ask a question in a recognized project, Brain first looks for local and global notes. By default, it can also suggest up to two relevant notes from other projects in the same memory folder. Each suggestion includes a path and short summary that your agent can check. This applies to new installations and updates with automatic recall, not to an MCP connection alone.
 
 <details>
-<summary>How to enable hints from other projects</summary>
+<summary>How do I keep personal notes out of work suggestions?</summary>
 
-In Claude Code, OpenCode, or Codex, set `SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT` to the absolute path of your **fully authorized vault** in the trusted launcher environment before starting the client, not in project configuration. Do not grant this access if you have authorized only part of the vault. To disable only the external layer, set `SYMBIOSIS_BRAIN_CROSS_PROJECT=0` in the same environment.
+Set any of these in the environment that starts Claude Code, OpenCode or Codex, then restart the app (including the OpenCode server). Don’t put them in a project file.
+
+- **Turn off cross-project hints:** `SYMBIOSIS_BRAIN_CROSS_PROJECT=0`. Local and global hints still work.
+- **Exclude whole projects:** `SYMBIOSIS_BRAIN_CROSS_PROJECT_EXCLUDE_SCOPES=personal,diary` uses the exact scope names on the source notes.
+- **Exclude folders:** `SYMBIOSIS_BRAIN_CROSS_PROJECT_EXCLUDE_FOLDERS=studio/private,lab/drafts` uses paths relative to your memory folder, including subfolders. Use commas between entries.
+
+These filters apply only to automatic suggestions from other projects. They do not restrict direct searches, reads, or what’s quoted in other notes. Use separate memory folders if you need access isolation. If you previously set `SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT`, hints remain limited to that vault.
 
 </details>
 
@@ -130,15 +177,15 @@ From **0.7.8** on, click **Update Brain** in the Windows tray when an update is 
 uvx --isolated --python 3.13 --no-config --default-index https://pypi.org/simple --from symbiosis-brain==0.7.8 symbiosis-brain update --bootstrap
 ```
 
-[Other installations and update results](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md)
+[Other installations and update results](https://github.com/Krill113/symbiosis-brain/blob/v0.7.9/docs/updating-brain.md)
 
 ## Further reading
 
-- [Claude Code setup, updates and troubleshooting](docs/claude-code-setup.md)
-- [Guarded note operations and reading large notes](docs/guarded-note-operations.md)
-- [Changelog](CHANGELOG.md) · [Release notes](docs/release-notes/) · [Issues and feedback](https://github.com/Krill113/symbiosis-brain/issues)
+- [Claude Code setup, updates and troubleshooting](https://github.com/Krill113/symbiosis-brain/blob/main/docs/claude-code-setup.md)
+- [Guarded note operations and reading large notes](https://github.com/Krill113/symbiosis-brain/blob/main/docs/guarded-note-operations.md)
+- [Changelog](https://github.com/Krill113/symbiosis-brain/blob/main/CHANGELOG.md) · [Release notes](https://github.com/Krill113/symbiosis-brain/tree/main/docs/release-notes/) · [Issues and feedback](https://github.com/Krill113/symbiosis-brain/issues)
 
 Contributions are welcome. Use synthetic fixtures only; never commit private vault content or personal data. For local checks, run `uv run pytest`.
 
 [![PyPI](https://img.shields.io/pypi/v/symbiosis-brain.svg)](https://pypi.org/project/symbiosis-brain/)
-[![Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](https://github.com/Krill113/symbiosis-brain/blob/main/LICENSE)

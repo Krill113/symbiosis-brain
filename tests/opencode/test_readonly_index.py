@@ -277,7 +277,7 @@ def test_adapter_recall_never_calls_index_or_storage_mutation_apis(tmp_path: Pat
     assert [block.id for block in result.blocks] == ["memory:fixture.md"]
 
 
-@pytest.mark.parametrize("case", ["allowed", "wrong-grant", "disabled", "wrong-scope", "fallback", "draft", "task", "action", "command"])
+@pytest.mark.parametrize("case", ["allowed", "wrong-grant", "disabled", "wrong-scope", "fallback", "draft", "task", "action", "command", "stock", "unbound"])
 def test_worker_stages_external_memory_only_for_authorized_project_turn(tmp_path, monkeypatch, case):
     from dataclasses import replace
     from hashlib import sha256
@@ -306,7 +306,9 @@ def test_worker_stages_external_memory_only_for_authorized_project_turn(tmp_path
     if case != "fallback":
         marker = "scope=other" if case == "wrong-scope" else "scope=sample, status=draft" if case == "draft" else "scope=sample"
         (project / "CLAUDE.md").write_text(f"<!-- symbiosis-brain v1: {marker} -->", encoding="utf-8")
-    monkeypatch.setenv("SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT", str(tmp_path if case == "wrong-grant" else vault))
+    monkeypatch.delenv("SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT", raising=False)
+    if case not in {"stock", "unbound"}:
+        monkeypatch.setenv("SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT", str(tmp_path if case == "wrong-grant" else vault))
     monkeypatch.setenv("SYMBIOSIS_BRAIN_CROSS_PROJECT", "0" if case == "disabled" else "1")
     calls = []
     def embed(query, model):
@@ -321,14 +323,16 @@ def test_worker_stages_external_memory_only_for_authorized_project_turn(tmp_path
     if case == "command":
         request = replace(request, query="/inspect the amber rotor before packing.")
     output = BytesIO()
-    serve(BytesIO(encode_frame(request)), output, _service_factory(str(vault), lambda frame: _write_frame(output, frame)), role="retrieval")
+    shared_vault = str(vault) if case in {"stock", "wrong-grant", "disabled"} else None
+    service = _service_factory(str(vault), lambda frame: _write_frame(output, frame), shared_vault=shared_vault)
+    serve(BytesIO(encode_frame(request)), output, service, role="retrieval")
     hello, baseline, *finals = map(json.loads, output.getvalue().splitlines())
     assert hello["kind"] == "hello"
     assert all("other/" not in block["id"] for block in baseline["blocks"])
     assert any(block["id"] == "memory:global/amber.md" for block in baseline["blocks"])
     assert calls == [request.query]
-    if case == "allowed":
-        assert baseline["more"] is True
+    if case in {"allowed", "stock"}:
+        assert baseline.get("more") is True
         (final,) = finals
         assert final["blocks"] == []
         assert "other/wiki/rotor.md" in final["suffix"]

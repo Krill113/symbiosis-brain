@@ -431,10 +431,11 @@ def _prompt(
         try:
             from symbiosis_brain import cross_project
             from symbiosis_brain.retrieval_log import SERVICE_QUERY_PREFIXES
-            if (cross_project.enabled() and not prompt.lstrip().startswith(('/', *SERVICE_QUERY_PREFIXES))
+            if (not prompt.lstrip().startswith(('/', *SERVICE_QUERY_PREFIXES))
                     and not any(request.payload.get(k) is not None for k in ('agent_id', 'agent_type'))
                     and request.payload.get('source') in (None, 'user')
-                    and isinstance(request.payload.get('cwd'), str) and Path(request.payload['cwd']).is_absolute()):
+                    and cross_project.authorized(context.vault, context.vault)
+                    and cross_project.scope_matches(request.payload.get('cwd'), resolution.scope)):
                 optional = cross_project
                 capture = optional.Capture()
         except Exception:
@@ -495,7 +496,7 @@ def _prompt(
                    context.prompt_deadline - (optional.RESERVE_SECONDS - optional.OPTIONAL_SECONDS))
     try:
         suffix = optional.hints(context.vault, resolution.scope, prompt, capture, visible,
-                                context.config.recall.excluded_note_types, deadline)
+                                context.config.recall.excluded_note_types, deadline, shared_vault=context.vault)
         if suffix and time.monotonic() < deadline:
             joined = (visible + '\n\n' if visible else '') + suffix
             candidate = context_response(request.event, additional_context=joined)

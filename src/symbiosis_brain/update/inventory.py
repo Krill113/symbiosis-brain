@@ -169,7 +169,7 @@ def load_manifest(path: Path) -> Manifest:
 
 
 def bundled_manifest() -> Manifest:
-    return _parse_manifest(files("symbiosis_brain").joinpath("data", "update-v0.7.8.json").read_bytes())
+    return _parse_manifest(files("symbiosis_brain").joinpath("data", "update-v0.7.9.json").read_bytes())
 
 
 def _parse_manifest(raw: bytes) -> Manifest:
@@ -844,7 +844,7 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
             package = c.runtime.package
             expected_skills = str(package / "skills")
             migration = (m.starting_version, m.target) == ("0.7.5", "0.7.6")
-            same_directory = m.starting_version in {"0.7.6", "0.7.7"}
+            same_directory = m.starting_version in {"0.7.6", "0.7.7"} or (m.starting_version, m.target) == ("0.7.8", "0.7.9")
             contract = migration or same_directory
             artifact = package / "opencode"
             server_path = artifact / "server.ts"

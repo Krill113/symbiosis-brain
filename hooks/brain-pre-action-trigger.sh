@@ -137,6 +137,7 @@ case $SB_DIR in *[/\\]*) SB_DIR=${SB_DIR%[/\\]*} ;; *) SB_DIR=. ;; esac
 . "$SB_DIR/sb-hooklib.sh" 2>/dev/null || exit 0
 sb_python_command
 [ "${#SB_PY_CMD[@]}" -eq 0 ] && exit 0
+sb_resolve_automatic_scope "$INPUT"
 
 DEBUG_LOG="${TMPDIR:-${TEMP:-/tmp}}/brain-hook-debug.log"
 
@@ -149,7 +150,7 @@ SB_T0=${EPOCHREALTIME/[.,]/}
 
 OUTPUT=$(printf '%s' "$INPUT" | timeout 30 "${SB_PY_CMD[@]}" \
   -m symbiosis_brain pre-action-recall \
-  --vault "$SYMBIOSIS_BRAIN_VAULT" \
+  --vault "$SYMBIOSIS_BRAIN_VAULT" --scope "$SB_SCOPE" \
   --hook-started-at "$SB_T0" 2>>"$DEBUG_LOG")
 EXIT=$?
 

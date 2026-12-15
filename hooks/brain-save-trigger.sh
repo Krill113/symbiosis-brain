@@ -115,30 +115,11 @@ fi
 
 if [ "$MODE" = "prompt-check" ]; then
   # Prompt parsing, length and recall/routing gates run in search-gist once.
-  # Scope for the recall below. It cannot come from SYMBIOSIS_BRAIN_SCOPE alone:
-  # SessionStart writes that into CLAUDE_ENV_FILE, which Claude Code sources before
-  # Bash TOOL commands only — never before a hook — so the variable is empty here and
-  # the old `:-global` fallback silently searched global-only, hiding every project
-  # note behind a hard SQL filter. sb_resolve_scope walks the ladder instead:
-  # cwd marker -> per-session bridge file -> env -> unresolved.
-  # Sourced HERE, not at the top of the file: the stop and precompact modes must keep
-  # working even when this library is missing or unreadable.
-  SB_DIR=${BASH_SOURCE[0]}
-  # Both separators: bash invoked with a Windows-style path leaves no '/' to cut on,
-  # and the library then silently fails to load.
-  case $SB_DIR in *[/\\]*) SB_DIR=${SB_DIR%[/\\]*} ;; *) SB_DIR=. ;; esac
-  . "$SB_DIR/sb-hooklib.sh" 2>/dev/null || true
-  if declare -F sb_resolve_scope >/dev/null 2>&1; then
-    sb_resolve_scope "$INPUT" "$SESSION_ID"
-    SCOPE="$SB_SCOPE"; SCOPE_SRC="$SB_SCOPE_SRC"
-  else
-    SCOPE="${SYMBIOSIS_BRAIN_SCOPE:-}"; SCOPE_SRC=env
-  fi
-  # An unresolved scope searches EVERY scope (the flag is omitted below) instead of
-  # pretending to be global. The header says so, and the debug log keeps one line.
-  SCOPE_LABEL="${SCOPE:-all*}"
-  SCOPE_ARG=()
-  [ -n "$SCOPE" ] && SCOPE_ARG=(--scope "$SCOPE")
+  # Scope for automatic recall comes only from the event's cwd.
+  sb_resolve_automatic_scope "$INPUT"
+  SCOPE="$SB_SCOPE"; SCOPE_SRC="$SB_SCOPE_SRC"
+  SCOPE_LABEL="$SCOPE"
+  SCOPE_ARG=(--scope "$SCOPE")
 
   # ── Monotonic turn-counter (C5 §6.2) — UNCONDITIONAL, increment-only ──
   # Written EVERY prompt-check turn, outside SKIP_RECALL / RULES_ENABLED /
@@ -205,7 +186,7 @@ if [ "$MODE" = "prompt-check" ]; then
     [ -n "$SB_T0" ] || SB_T0="$(date +%s)000000"
     CROSS_ARG=()
     if [ "${SYMBIOSIS_BRAIN_CROSS_PROJECT:-}" != 0 ] && [ "$SCOPE_SRC" = cwd ] && [ -n "$SCOPE" ] && [ "$SCOPE" != global ]; then
-      CROSS_ARG=(--cross-project-budget "$SB_TIMEOUT")
+      CROSS_ARG=(--cross-project-budget "$SB_TIMEOUT" --claude-prompt-hook "${BASH_SOURCE[0]}")
     fi
     BLOCKS=$(
       printf '%s' "$INPUT" | timeout "$SB_TIMEOUT" "${SB_PY_CMD[@]}" -m symbiosis_brain search-gist \

@@ -1,13 +1,13 @@
 [project]
 name = "symbiosis-brain"
 dynamic = ["version"]
-description = "MCP memory server with semantic search, graph, and bi-temporal tracking"
+description = "Turn your AI agent into a personal assistant that remembers your preferences, applies past lessons as you work, and spots tasks to automate. Local MCP memory for Claude Code, OpenCode, and Codex."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Kirill Voznesenskij" }]
 requires-python = ">=3.12"
-keywords = ["mcp", "memory", "claude", "semantic-search", "knowledge-base"]
+keywords = ["mcp", "memory", "agent-memory", "claude", "claude-code", "opencode", "codex", "semantic-search", "knowledge-base"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",

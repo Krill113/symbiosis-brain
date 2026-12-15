@@ -61,62 +61,72 @@ const batch = [
   { role: 'tool', content: [{ type: 'tool-result', id: 'b', result: 'error' }] },
 ]
 
-const prefixEnv = 'SYMBIOSIS_BRAIN_OPENCODE_STABLE_PREFIX_MODEL'
-
-test('installer-managed tuple options cannot activate chronological delivery', async () => {
-  const h = await coordinatorHarness(null, { stablePrefixModel: 'local/test' })
+test('v2 sends cross-project hints after the current message without provider settings or later replay', async () => {
+  const h = await coordinatorHarness()
   try {
     const u1 = user('one')
+    h.external('SIBLING_NOTE')
     await h.prompt('one')
-    const request = await h.request([u1])
-    assert.deepEqual(request.messages, [u1])
-    assert.match(JSON.stringify(request.system), /ROUTE_ONE/)
+    const first = await h.request([u1], 's', 'cloud')
+    assert.doesNotMatch(JSON.stringify(first.system), /SIBLING_NOTE|ROUTE_ONE/)
+    assert.match(JSON.stringify(first.messages.at(-1)), /SIBLING_NOTE/)
+    await h.call('execute.before', { sessionID: 's', tool: 'bash', id: 'a', input: { command: 'git status' } })
+    const second = await h.request([u1, ...batch])
+    assert.deepEqual(second.messages.slice(0, first.messages.length), first.messages)
+    assert.match(JSON.stringify(second.messages.at(-1)), /ACTION_ONE/)
+    h.external('')
+    await h.prompt('two')
+    const next = await h.request([u1, ...batch, assistant, user('two')])
+    assert.doesNotMatch(JSON.stringify(next), /SIBLING_NOTE/)
+    assert.match(JSON.stringify(next.messages.at(-1)), /ROUTE_ONE/)
+    assert.deepEqual(next.system, first.system)
   } finally { await h.stop() }
 })
 
-async function coordinatorHarness(optIn: string | null = 'local/test', options: Record<string, unknown> = {}) {
+async function coordinatorHarness() {
   const handlers = new Map<string, (event: any) => Promise<void>>()
   const hook = async (name: string, handler: (event: any) => Promise<void>) => { handlers.set(name, handler) }
   let now = 0
   let cwd = '/synthetic'
   let revision = 1
   let workerDown = false
+  let suffix = ''
   const caps = async () => ({ tools: revision === 1 ? ['bash'] : [], mcp: [], skills: [], revision })
   const settings = { cwd, ttlMs: 100, locationForSession: () => ({ cwd, scope: cwd }) }
   const b = (id: string, text: string, category: ContextBlock['category'], capabilityRevision?: number): ContextBlock =>
     ({ id, text, category, priority: 10, capabilityRevision })
   const coordinator = createCoordinator(settings, {
-    async request(req: ContextRequest) {
+    async request(req: ContextRequest, _signal, baseline) {
       if (workerDown) throw new Error('synthetic worker failure')
       const blocks = req.operation === 'bootstrap' ? [b('boot', `BOOT ${cwd}`, 'bootstrap')]
         : req.operation === 'routes' && req.capabilityRevision === 1 && req.query?.startsWith('Question ')
           ? [b('route', 'ROUTE_ONE', 'route', 1)] : []
-      return { version: 1, kind: 'result', requestId: req.requestId, sessionId: req.sessionId, generation: req.generation,
-        capabilityRevision: req.capabilityRevision, scope: req.scope ?? null, status: 'ok', blocks, diagnostics: [] }
+      const frame = { version: 1, kind: 'result', requestId: req.requestId, sessionId: req.sessionId, generation: req.generation,
+        capabilityRevision: req.capabilityRevision, scope: req.scope ?? null, status: 'ok', blocks, diagnostics: [] } as const
+      if (req.operation === 'recall' && suffix) {
+        baseline?.({ ...frame, diagnostics: [] })
+        return { ...frame, diagnostics: [], suffix }
+      }
+      return { ...frame, diagnostics: [] }
     }, async dispose() {},
   }, { now: () => now, waitUntil: () => new Promise(() => {}) }, caps, {
     async match() { return [] }, async matchDetailed(_command, _shell, _descriptors, rev) {
       return { status: 'ok', blocks: rev === 1 ? [b('action', 'ACTION_ONE', 'action_rule', 1)] : [] }
     }, async dispose() {}, diagnostics: [],
   })
-  const originalEnv = process.env[prefixEnv]
-  if (optIn === null) delete process.env[prefixEnv]
-  else process.env[prefixEnv] = optIn
   const adapter = createServerHooks({ coordinator, capabilities: caps, checkpoints: createSaveCheckpoints(),
     runtime: () => ({}), hostContext: () => ({ shell: 'bash', cwd, boundary: cwd }),
     resolveSessionLocation: async () => ({ cwd, scope: cwd }),
   }, settings)
   const stop = await wireV2Hooks({
-    location: { directory: '.', project: { directory: '.' } }, options,
+    location: { directory: '.', project: { directory: '.' } }, options: {},
     mcp: { list: async () => ({ data: [] }) },
     session: { hook, get: async ({ sessionID }) => ({ id: sessionID, ...(sessionID === 'child' ? { parentID: 's' } : {}), location: { directory: cwd } }) },
     tool: { hook }, event: { async *subscribe() {} },
-  }, adapter).finally(() => {
-    if (originalEnv === undefined) delete process.env[prefixEnv]
-    else process.env[prefixEnv] = originalEnv
-  })
+  }, adapter)
   const call = (name: string, event: unknown) => handlers.get(name)!(event)
   return {
+    external: (text: string) => { suffix = text },
     stop, call, adapter, setRevision: (v: number) => { revision = v },
     move: (v: string) => { cwd = v }, expire: () => { now += 101 }, workerDown: () => { workerDown = true },
     async prompt(id: string, sessionID = 's') { await call('prompt', { sessionID, messageID: id, prompt: { text: `Question ${id}` } }) },
@@ -141,7 +151,7 @@ test('v1 keeps delivering the matched prompt route through the system hook', asy
   } finally { await h.stop() }
 })
 
-test('v2 opt-in replays the real coordinator route and first post-tool action without rewriting host messages', async () => {
+test('v2 automatically replays the real coordinator route and first post-tool action without rewriting host messages', async () => {
   const h = await coordinatorHarness()
   try {
     const u1 = user('one')
@@ -164,22 +174,27 @@ test('v2 opt-in replays the real coordinator route and first post-tool action wi
   } finally { await h.stop() }
 })
 
-test('v2 falls back on a same-anchor expiry, an unknown route, a queued prompt, and a child', async () => {
+test('v2 ignores provider names but guards same-anchor expiry, queued prompts and children', async () => {
   const h = await coordinatorHarness()
   try {
     const u1 = user('one')
     await h.prompt('one')
     const first = await h.request([u1])
     assert.equal(first.messages.length, 2)
-    const unsupported = await h.request([u1], 's', 'unknown')
-    assert.deepEqual(unsupported.messages, [u1])
-    assert.match(JSON.stringify(unsupported.system), /ROUTE_ONE/)
+    const other = await h.request([u1], 's', 'unknown')
+    assert.deepEqual(other.messages, first.messages)
+    assert.deepEqual(other.system, first.system)
+    h.external('QUEUED_EXTERNAL')
     await h.prompt('two')
     const queued = await h.request([u1])
     assert.deepEqual(queued.messages, [u1])
-    assert.doesNotMatch(JSON.stringify(queued.system), /ROUTE_ONE/)
+    assert.doesNotMatch(JSON.stringify(queued), /ROUTE_ONE|QUEUED_EXTERNAL/)
+    const unidentified = await h.request([{ ...u1, id: undefined }])
+    assert.doesNotMatch(JSON.stringify(unidentified), /ROUTE_ONE|QUEUED_EXTERNAL/)
     const u2 = user('two')
-    assert.match(JSON.stringify((await h.request([u1, assistant, u2])).messages.at(-1)), /ROUTE_ONE/)
+    const current = await h.request([u1, assistant, u2])
+    assert.match(JSON.stringify(current.messages.at(-1)), /ROUTE_ONE/)
+    assert.match(JSON.stringify(current.messages.at(-1)), /QUEUED_EXTERNAL/)
     h.expire()
     h.workerDown()
     const expired = await h.request([u1, assistant, u2])

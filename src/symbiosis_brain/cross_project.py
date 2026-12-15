@@ -26,6 +26,34 @@ def enabled():
     return os.environ.get('SYMBIOSIS_BRAIN_CROSS_PROJECT') != '0'
 
 
+def authorized(vault: Path, shared_vault: str | Path | None) -> bool:
+    """Use the trusted host binding unless the launcher supplied an explicit pin."""
+    if not enabled():
+        return False
+    grant = os.environ.get('SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT', shared_vault)
+    if not grant:
+        return False
+    try:
+        pin = Path(grant)
+        return pin.is_absolute() and pin.resolve(strict=True) == vault.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _exclusions() -> tuple[set[str], tuple[str, ...]]:
+    def entries(key: str) -> list[str]:
+        raw = os.environ.get('SYMBIOSIS_BRAIN_CROSS_PROJECT_EXCLUDE_' + key, '')
+        return [part.strip() for part in raw.split(',')] if raw.strip() else []
+
+    scopes = set(entries('SCOPES'))
+    folders = [part.replace('\\', '/').removesuffix('/') for part in entries('FOLDERS')]
+    if (any(not _SCOPE.fullmatch(scope) for scope in scopes)
+            or any(_BAD_PATH.search(folder) or any(part in ('', '.', '..') for part in folder.split('/'))
+                   for folder in folders)):
+        raise ValueError('invalid cross-project exclusions')
+    return scopes, tuple(os.path.normcase(folder + '/') for folder in folders)
+
+
 def scope_matches(cwd, scope):
     from symbiosis_brain.scope_resolver import parse_marker
     if not isinstance(cwd,str) or not Path(cwd).is_absolute():
@@ -79,7 +107,7 @@ def _source(vault,path,revision):
     return parse_note(text)['body']
 
 
-def hints(vault, scope, query, capture, visible, excluded, deadline):
+def hints(vault, scope, query, capture, visible, excluded, deadline, *, shared_vault=None):
     """Return a complete optional suffix, or nothing; caller owns its baseline."""
     if (not enabled() or not isinstance(scope,str) or not _SCOPE.fullmatch(scope) or scope=='global'
             or not capture.completed or time.monotonic()>=deadline or len(query)>4000):
@@ -90,11 +118,9 @@ def hints(vault, scope, query, capture, visible, excluded, deadline):
     now=datetime.now(timezone.utc)
     try:
         vault=vault.resolve(strict=True)
-        # A trusted caller can grant the full physical vault. Unknown or
-        # partial authorization must not run an unscoped query at all.
-        grant = os.environ.get('SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT')
-        if not grant or not Path(grant).is_absolute() or Path(grant).resolve(strict=True) != vault:
+        if not authorized(vault, shared_vault):
             return ''
+        denied_scopes, denied_folders = _exclusions()
         db=vault/'.index/brain.db'
         if db.resolve(strict=True)!=db:
             return ''
@@ -121,8 +147,10 @@ def hints(vault, scope, query, capture, visible, excluded, deadline):
             if time.monotonic()>=deadline:
                 return ''
             path,rev=hit['path'],hit['content_hash']
-            if (path in visible or not rev or not _eligible(path,hit['scope'],hit['note_type'],
-                    hit['valid_from'],hit['valid_to'],scope,excluded,now) or _source(vault,path,rev) is None):
+            folder_path = os.path.normcase(path)
+            if (path in visible or not rev or hit['scope'] in denied_scopes or folder_path.startswith(denied_folders)
+                    or not _eligible(path,hit['scope'],hit['note_type'],hit['valid_from'],hit['valid_to'],
+                                     scope,excluded,now) or _source(vault,path,rev) is None):
                 continue
             # The ordinary local block likewise displays path and SearchEngine gist.
             gist=' '.join((hit.get('gist') or hit['title']).split())

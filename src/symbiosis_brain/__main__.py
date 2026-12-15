@@ -206,7 +206,87 @@ def _emit_hook_blocks(memory_hits: list, route_hints: list) -> None:
                 print(tag + line)
 
 
-def _emit_cross_project_blocks(memory, routes, capture, vault, scope, query, excluded, outer, cwd):
+def _claude_recall_binding(hook, cwd, vault):
+    """Return the installed vault, or False when policy provenance is ambiguous."""
+    import json
+    from pathlib import Path
+
+    def settings(path):
+        def unique(pairs):
+            value = dict(pairs)
+            if len(value) != len(pairs):
+                raise ValueError('duplicate settings key')
+            return value
+
+        try:
+            with path.open('rb') as stream:
+                raw = stream.read(1024 * 1024 + 1)
+        except FileNotFoundError:
+            return {}
+        if len(raw) > 1024 * 1024:
+            raise ValueError('settings too large')
+        value = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique)
+        if not isinstance(value, dict):
+            raise ValueError('invalid settings')
+        return value
+
+    def policy(key):
+        return key.upper() in {'CLAUDE_CONFIG_DIR', 'SYMBIOSIS_BRAIN_VAULT',
+                               'SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT'} or key.upper().startswith('SYMBIOSIS_BRAIN_CROSS_PROJECT')
+
+    try:
+        project = Path(cwd)
+        if not project.is_absolute():
+            return False
+        project = project.resolve(strict=True)
+        override = os.environ.get('CLAUDE_CONFIG_DIR')
+        profile = Path(override).expanduser() if override else Path.home()/'.claude'
+        if not profile.is_absolute():
+            return False
+        def project_roots(start):
+            chain = (start, *start.parents)
+            stop = next((i for i, root in enumerate(chain) if (root/'.git').exists()), None)
+            if stop is None:
+                stop = next((i for i, root in enumerate(chain) if (root/'CLAUDE.md').is_file()), 0)
+            return chain[:stop + 1]
+
+        roots = set(project_roots(project)) | set(project_roots(Path.cwd().resolve()))
+        overlays = [profile/'settings.local.json', *(root/'.claude'/name for root in roots
+                    for name in ('settings.json', 'settings.local.json'))]
+        for path in overlays:
+            if path == profile/'settings.json':
+                continue
+            env = settings(path).get('env', {})
+            if not isinstance(env, dict) or any(map(policy, env)):
+                return False
+        installed = settings(profile/'settings.json')
+        env = installed.get('env', {})
+        if not isinstance(env, dict):
+            return False
+        # A conflicting effective policy cannot relax the installed one.
+        if any(os.environ.get(key) != value for key, value in env.items()
+               if policy(key) and key.upper() not in {'SYMBIOSIS_BRAIN_VAULT', 'CLAUDE_CONFIG_DIR'}):
+            return False
+        if not hook:
+            return None
+        installed_hook = profile/'hooks/brain-save-trigger.sh'
+        if Path(hook).resolve(strict=True) != installed_hook.resolve(strict=True):
+            return None
+        from symbiosis_brain.install_lib import _hooks_block
+        groups = installed.get('hooks', {}).get('UserPromptSubmit', [])
+        dirs = [installed_hook.parent.as_posix()]
+        if profile.resolve() == (Path.home()/'.claude').resolve():
+            dirs.append('~/.claude/hooks')
+        expected = [group for directory in dirs for group in _hooks_block(directory)['UserPromptSubmit']]
+        if sum(group in expected for group in groups) != 1:
+            return None
+        pin = Path(env.get('SYMBIOSIS_BRAIN_VAULT', ''))
+        return pin if pin.is_absolute() and pin.resolve(strict=True) == vault else None
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def _emit_cross_project_blocks(memory, routes, capture, vault, scope, query, excluded, outer, cwd, shared_vault):
     from contextlib import redirect_stdout
     from io import StringIO
     import re
@@ -235,7 +315,8 @@ def _emit_cross_project_blocks(memory, routes, capture, vault, scope, query, exc
         from symbiosis_brain.cross_project import hints, scope_matches
         if not scope_matches(cwd,scope):
             return
-        suffix=hints(vault,scope,query,capture,text,excluded,cutoff)
+        suffix=hints(vault,scope,query,capture,text,excluded,cutoff,
+                     shared_vault=shared_vault)
         if suffix and time.monotonic()<cutoff:
             print('\n'.join('X'+line for line in suffix.splitlines())+'\nZ:cross-project-complete',flush=True)
     except Exception as exc:
@@ -274,6 +355,7 @@ def _run_search_gist(argv: list[str]):
     parser.add_argument("--envelope", action="store_true")
     parser.add_argument("--hook-blocks", action="store_true")
     parser.add_argument("--cross-project-budget", choices=("12", "30"))
+    parser.add_argument("--claude-prompt-hook")
     parser.add_argument("--scope", default=None)
     parser.add_argument("--limit", type=int, default=5)
     parser.add_argument("--skip-memory", action="store_true")
@@ -345,14 +427,18 @@ def _run_search_gist(argv: list[str]):
             and started_at is not None and os.environ.get('SYMBIOSIS_BRAIN_CROSS_PROJECT')!='0'):
         try:
             import time
-            from symbiosis_brain.cross_project import Capture, RESERVE_SECONDS
+            from symbiosis_brain.cross_project import Capture, RESERVE_SECONDS, authorized
             from symbiosis_brain.retrieval_log import SERVICE_QUERY_PREFIXES
             elapsed=time.time()-started_at
             remaining=int(args.cross_project_budget)-elapsed
             if (0<=elapsed and remaining>RESERVE_SECONDS and not prompt.lstrip().startswith(SERVICE_QUERY_PREFIXES)
                     and not any(payload.get(key) is not None for key in ('agent_id','agent_type','source'))):
-                capture=Capture()
-                outer=time.monotonic()+remaining
+                shared_vault = _claude_recall_binding(args.claude_prompt_hook, payload.get('cwd'), vault_path)
+                if shared_vault is not False and authorized(vault_path, shared_vault):
+                    remaining = int(args.cross_project_budget) - (time.time() - started_at)
+                    if remaining > RESERVE_SECONDS:
+                        capture=Capture()
+                        outer=time.monotonic()+remaining
         except Exception:
             pass  # Optional qualification must never suppress ordinary recall.
 
@@ -430,7 +516,7 @@ def _run_search_gist(argv: list[str]):
     if args.hook_blocks:
         if capture is not None:
             _emit_cross_project_blocks(memory_hits,route_hint_list,capture,vault_path,args.scope,
-                                       prompt,cfg.excluded_note_types,outer,payload.get('cwd'))
+                                       prompt,cfg.excluded_note_types,outer,payload.get('cwd'),shared_vault)
         else:
             _emit_hook_blocks(memory_hits, route_hint_list)
     else:
@@ -659,6 +745,7 @@ def _run_pre_action_recall(argv: list[str]) -> int:
 
     parser = argparse.ArgumentParser(prog="symbiosis_brain pre-action-recall")
     parser.add_argument("--vault", required=True)
+    parser.add_argument("--scope", default="global")
     # str, never type=float (I-9, §2.8): the comma locale would turn telemetry
     # into an empty recall (here the failure is quiet — `except SystemExit`
     # below returns 0 — which makes it WORSE, not better, to diagnose).
@@ -723,12 +810,7 @@ def _run_pre_action_recall(argv: list[str]) -> int:
     if not query:
         return 0
 
-    # Scope from the env var. NOTE: a hook subprocess does NOT receive what the
-    # SessionStart hook writes into CLAUDE_ENV_FILE — Claude Code sources that file
-    # before Bash TOOL commands only. This path therefore usually sees nothing and
-    # searches every scope. The prompt-recall path resolves the scope properly
-    # (hooks/sb-hooklib.sh, sb_resolve_scope); wiring it in here is a separate step.
-    scope = os.environ.get("SYMBIOSIS_BRAIN_SCOPE") or None
+    scope = args.scope or "global"
 
     # Plug SearchEngine. Wrapped in try/except per fail-open principle —
     # corrupt vault, locked DB, or unexpected runtime errors must not block

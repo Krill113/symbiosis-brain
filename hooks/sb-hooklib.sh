@@ -122,13 +122,49 @@ sb_scope_is_broad() {
   return 1
 }
 
+# Automatic recall trusts only the top-level hook cwd, never stale session/env hints.
+# Retain the normal nearest-marker and ancestor taxonomy rules.
+sb_resolve_automatic_scope() {
+  SB_SCOPE=global; SB_SCOPE_SRC=none
+  local payload=$1 py cwd
+  if [ "${#payload}" -gt 65536 ] && [ "${#payload}" -le 1048576 ]; then
+    # Keep the Bash tokenizer bounded; parse rare large events in one stdlib pass.
+    py=${SYMBIOSIS_BRAIN_PYTHON:-}
+    [ -x "$py" ] || py=$(command -v python || command -v python3)
+    [ -n "$py" ] || return 0
+    payload=$(printf '%s' "$payload" | "$py" -I -c '
+import json, sys
+
+def unique_cwd(pairs):
+    obj = dict(pairs)
+    if sum(key == "cwd" for key, _ in pairs) > 1:
+        obj.pop("cwd", None)
+    return obj
+
+value = json.load(sys.stdin.buffer, object_pairs_hook=unique_cwd)
+cwd = value.get("cwd") if isinstance(value, dict) else None
+if isinstance(cwd, str) and len(cwd) <= 4096:
+    print(json.dumps({"cwd": cwd}))
+' 2>/dev/null) || return 0
+  fi
+  sb_status_observation "$payload" cwd
+  cwd=${SB_OBS_CWD:-}
+  if [[ $cwd == /* || $cwd =~ ^[A-Za-z]:[/\\] ]] && [ -d "$cwd" ]; then
+    sb_scope_from_dir "$cwd"
+    if [ -n "$SB_SCOPE" ] && { [ "$SB_SCOPE_DEPTH" -eq 0 ] || ! sb_scope_is_broad "$SB_SCOPE"; }; then
+      SB_SCOPE_SRC=cwd
+      return 0
+    fi
+  fi
+  SB_SCOPE=global
+}
+
 # $1 = hook payload (JSON as a single string, "" allowed), $2 = session id ("" allowed)
 # -> SB_SCOPE ("" = unresolved) and SB_SCOPE_SRC (cwd|session|env|none).
 # The ladder exists because no single channel is reliable: CLAUDE_ENV_FILE reaches Bash
 # tool commands but not hook processes, so a hook that trusts the env var alone reads
-# nothing at all. An unresolved scope stays EMPTY on purpose — the caller must then
-# search every scope instead of substituting 'global', which is a hard filter that hides
-# every project note behind a filter no caller asked for.
+# nothing at all. An unresolved scope stays EMPTY here for status/bridge callers.
+# Automatic recall uses sb_resolve_automatic_scope instead.
 sb_resolve_scope() {
   SB_SCOPE=; SB_SCOPE_SRC=none
   local payload=$1 sid=$2 f=
@@ -289,7 +325,7 @@ sb_json_skip_container() {
 # object/array ancestry, not text order, determines which scalar supplies a field.
 # No command substitution, external parser, associative arrays or eval.
 sb_status_observation() {
-  SB_CONTEXT_PCT=; SB_MODEL_ID=; SB_MODEL_NAME=; SB_EFFORT=; SB_OBS_SESSION_ID=
+  SB_CONTEXT_PCT=; SB_MODEL_ID=; SB_MODEL_NAME=; SB_EFFORT=; SB_OBS_SESSION_ID=; SB_OBS_CWD=
   local rest=$1 token matched depth=0 key= path= value= type= state= valid=1 steps=0
   local context_seen=0 pct= usage_seen=0 usage_positive=0 usage_bad=0 legacy_pct= seen="|"
   local token_re='^[[:space:]]*("([^"\\]|\\.)*"|[][{}:,]|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?|true|false|null)'
@@ -344,6 +380,11 @@ sb_status_observation() {
       path=${paths[$depth]}'[]'
     fi
     states[$depth]=comma
+    if [ "${2:-}" = cwd ] && [ "$path" = .cwd ]; then
+      case $seen in *'|.cwd|'*) valid=0; break ;; esac
+      seen=$seen'.cwd|'
+      if [[ $token == \"* ]] && sb_json_text "$token"; then SB_OBS_CWD=$REPLY; fi
+    fi
     case $path in
       .session_id|.context_window|.context_window.used_percentage|.used_percentage|.context_window.current_usage|.context_window.current_usage.input_tokens|.context_window.current_usage.cache_read_input_tokens|.context_window.current_usage.cache_creation_input_tokens|.model|.model.id|.model.display_name|.effort|.effort.level)
         # Duplicate schema members have no unambiguous meaning. Reject the whole
@@ -408,7 +449,7 @@ sb_status_observation() {
     esac
   done
   if [ "$valid" != 1 ] || [ "$depth" -ne 0 ] || [ "$steps" -eq 0 ]; then
-    SB_MODEL_ID=; SB_MODEL_NAME=; SB_EFFORT=; SB_OBS_SESSION_ID=
+    SB_MODEL_ID=; SB_MODEL_NAME=; SB_EFFORT=; SB_OBS_SESSION_ID=; SB_OBS_CWD=
     return 0
   fi
   # Legacy clients may supply a root percentage. A present context_window always

@@ -134,15 +134,15 @@ BARE_OUT=$( echo "{\"session_id\":\"$BARE_SID\",\"cwd\":\"$BARE\",\"prompt\":\"a
   SB_TEST_ARGS_FILE="$ARGS_FILE" \
   bash "$HOOKS/brain-save-trigger.sh" prompt-check 2>/dev/null )
 
-if [ -s "$ARGS_FILE" ] && ! grep -q -- "--scope" "$ARGS_FILE"; then
-  t "unresolved session searches every scope (no --scope flag)" PASS
+if grep -q -- "--scope global" "$ARGS_FILE"; then
+  t "unresolved session searches global scope only" PASS
 else
-  t "unresolved session searches every scope (no --scope flag)" FAIL "$(tr '\n' ' ' < "$ARGS_FILE")"
+  t "unresolved session searches global scope only" FAIL "$(tr '\n' ' ' < "$ARGS_FILE")"
 fi
 
 case "$BARE_OUT" in
-  *"scope=all*"*) t "unresolved session is labelled in the header" PASS ;;
-  *) t "unresolved session is labelled in the header" FAIL "$(echo "$BARE_OUT" | grep -o 'scope=[^]]*')" ;;
+  *"scope=global"*) t "global fallback is labelled in the header" PASS ;;
+  *) t "global fallback is labelled in the header" FAIL "$(echo "$BARE_OUT" | grep -o 'scope=[^]]*')" ;;
 esac
 
 echo ""

@@ -7,15 +7,74 @@ import type { ContextRequest } from '../src/protocol.ts'
 import { createCoordinator } from '../src/coordinator.ts'
 import { createServerHooks } from '../src/server-hooks.ts'
 import { createSaveCheckpoints } from '../src/save-checkpoint.ts'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+test('real worker spawn authorizes only the vault in a corroborated user-profile receipt', { skip: !process.env.VIRTUAL_ENV }, async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'sb-recall-binding-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const profile = join(root, 'profile'), workspace = join(root, 'workspace')
+  const vault = join(root, 'shared'), foreign = join(root, 'foreign')
+  const receiptDir = join(profile, '.symbiosis-brain-install')
+  const moduleDir = join(root, 'symbiosis_brain', 'adapters', 'opencode')
+  await Promise.all([receiptDir, workspace, vault, foreign, moduleDir].map(path => mkdir(path, { recursive: true })))
+  const target = join(profile, 'opencode.jsonc')
+  const oldConfig = process.env.OPENCODE_CONFIG
+  process.env.OPENCODE_CONFIG = target
+  t.after(() => { if (oldConfig === undefined) delete process.env.OPENCODE_CONFIG; else process.env.OPENCODE_CONFIG = oldConfig })
+  const pythonExe = process.platform === 'win32' ? join(process.env.VIRTUAL_ENV!, 'Scripts', 'python.exe') : join(process.env.VIRTUAL_ENV!, 'bin', 'python')
+  const serverPath = fileURLToPath(new URL('../server.ts', import.meta.url))
+  const options = { adapterId: 'symbiosis-brain-opencode-v1', enabled: true, python: pythonExe, tools: root, vault, shell: 'bash' }
+  const tuple = [dirname(serverPath), options]
+  await writeFile(join(root, 'symbiosis_brain', '__init__.py'), '')
+  await writeFile(join(moduleDir, '__main__.py'), `import json, sys
+role = sys.argv[sys.argv.index('--role') + 1]
+flag = '--shared-recall-vault'
+text = sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else 'no-authority'
+print(json.dumps(dict(version=1, kind='hello', role=role, ready=True)), flush=True)
+for raw in sys.stdin:
+    req = json.loads(raw)
+    reply = {k: req[k] for k in ('version', 'requestId', 'sessionId', 'generation', 'capabilityRevision')}
+    print(json.dumps(dict(reply, kind='result', status='ok', scope=None, diagnostics=[], blocks=[dict(id='authority', text=text, priority=0, category='bootstrap')])), flush=True)
+`)
+  const authority = async (effective = vault) => {
+    const pool = createWorkerPool({ pythonExe, packageDir: root, vault: effective, cwd: workspace, env: { PYTHONPATH: root } })
+    try {
+      const response = await pool.request(request('authority-probe'))
+      assert.equal(response.status, 'ok')
+      return response.blocks[0]!.text
+    } finally { await pool.dispose() }
+  }
+  const writeReceipt = async (...operations: object[]) => writeFile(join(receiptDir, 'receipt.json'), JSON.stringify({
+    schema: 1, root: profile, pythonExe, packageDir: root,
+    journal: join(receiptDir, 'journal.json'), artifacts: { serverPath }, operations }))
+  await writeFile(target, `// user profile\n{"plugin":${JSON.stringify([tuple])},}`)
+  assert.equal(await authority(), 'no-authority', 'tuple alone does not grant authority')
+  await writeReceipt({ kind: 'json', target, path: ['plugin'], afterValue: [tuple] })
+  assert.equal(await authority(), await realpath(vault), 'new plugin array is an installed binding')
+  await writeReceipt({ kind: 'json', target, path: ['plugin'], afterValue: tuple })
+  assert.equal(await authority(), 'no-authority', 'a parent operation must record the whole plugin array')
+  await writeFile(target, JSON.stringify({ plugin: ['unrelated', tuple] }))
+  await writeReceipt({ kind: 'json', target, path: ['plugin', 1], ownershipId: 'symbiosis-brain-opencode-v1:server', afterValue: tuple })
+  assert.equal(await authority(), await realpath(vault), 'indexed operation is an installed binding')
+  await writeReceipt({ kind: 'json', target, path: ['plugin'], afterValue: [['old', {}]] },
+    { kind: 'json', target, path: ['plugin', 1], ownershipId: 'symbiosis-brain-opencode-v1:server', afterValue: tuple })
+  assert.equal(await authority(), await realpath(vault), 'current indexed binding supersedes historical array')
+  assert.equal(await authority(foreign), 'no-authority', 'layered tuple cannot redirect installed authority')
+  await writeFile(target, JSON.stringify({ plugin: [tuple, tuple] }))
+  assert.equal(await authority(), 'no-authority', 'duplicate matching tuples are ambiguous')
+})
 
 test('real worker spawn inherits the grant and kill switch only from the launch environment', { skip: !process.env.VIRTUAL_ENV }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'sb-worker-env-'))
   const grant = 'SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT'
   const kill = 'SYMBIOSIS_BRAIN_CROSS_PROJECT'
-  const previous = [process.env[grant], process.env[kill]]
+  const scopes = `${kill}_EXCLUDE_SCOPES`
+  const folders = `${kill}_EXCLUDE_FOLDERS`
+  const keys = [grant, kill, scopes, folders]
+  const previous = keys.map(key => process.env[key])
   const moduleDir = join(root, 'symbiosis_brain', 'adapters', 'opencode')
   const pythonExe = process.platform === 'win32' ? join(process.env.VIRTUAL_ENV!, 'Scripts', 'python.exe') : join(process.env.VIRTUAL_ENV!, 'bin', 'python')
   try {
@@ -26,7 +85,7 @@ role = sys.argv[sys.argv.index('--role') + 1]
 print(json.dumps(dict(version=1, kind='hello', role=role, ready=True)), flush=True)
 for raw in sys.stdin:
     req = json.loads(raw)
-    text = json.dumps([os.getenv('${grant}'), os.getenv('${kill}')])
+    text = json.dumps([os.getenv(key) for key in ${JSON.stringify(keys)}])
     reply = {k: req[k] for k in ('version', 'requestId', 'sessionId', 'generation', 'capabilityRevision')}
     print(json.dumps(dict(reply, kind='result', status='ok', scope=None, diagnostics=[], blocks=[dict(id='env', text=text, priority=0, category='bootstrap')])), flush=True)
 `)
@@ -34,16 +93,19 @@ for raw in sys.stdin:
       if (allowed) process.env[grant] = root
       else delete process.env[grant]
       process.env[kill] = '0'
+      process.env[scopes] = 'private'
+      delete process.env[folders]
       const pool = createWorkerPool({ pythonExe, packageDir: root, vault: root,
-        env: { PYTHONPATH: root, [grant]: '/synthetic/untrusted', [grant.toLowerCase()]: '/synthetic/alias', [kill]: '1' } })
+        env: { PYTHONPATH: root, [grant]: '/synthetic/untrusted', [grant.toLowerCase()]: '/synthetic/alias', [kill]: '1',
+          [scopes]: '', [folders.toLowerCase()]: 'synthetic/folder' } })
       try {
         const response = await pool.request(request('configuration-probe'))
         assert.equal(response.status, 'ok')
-        assert.deepEqual(JSON.parse(response.blocks[0]!.text), [allowed ? root : null, '0'])
+        assert.deepEqual(JSON.parse(response.blocks[0]!.text), [allowed ? root : null, '0', 'private', null])
       } finally { await pool.dispose() }
     }
   } finally {
-    for (const [i, key] of [grant, kill].entries()) {
+    for (const [i, key] of keys.entries()) {
       if (previous[i] === undefined) delete process.env[key]
       else process.env[key] = previous[i]
     }

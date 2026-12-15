@@ -7,7 +7,7 @@ export type RequestMessage = {
   content: ReadonlyArray<{ type: string; id?: string; text?: string; providerExecuted?: boolean }>
 }
 
-type Hint = { after: number; text: string; expiresAt: number }
+type Hint = { after: number; text: string; expiresAt: number; externalTurn?: string }
 type Replay = { location: string; length: number; digest: string; bootstrap?: string; guidance: string; hints: Hint[] }
 const MAX_SESSIONS = 128
 const MAX_REPLAY_CHARS = 16_000
@@ -70,12 +70,13 @@ export function createChronologicalContext() {
         && previous.digest === (previous.length === messages.length ? digest : fingerprint(messages, previous.length))
       const next = { location: context.location, length: messages.length, digest, guidance: '', hints: [] as Hint[] }
       const fallback = () => { remember(id, next); return undefined }
-      if (!context.bootstrap || context.external || !promptId || !tailIsAdmittedBoundary(messages, promptId)) return fallback()
+      if (!promptId || !tailIsAdmittedBoundary(messages, promptId)) return fallback()
       if (previous && !sameHistory) return fallback()
       if (previous?.bootstrap !== undefined && (previous.bootstrap !== context.bootstrap
         || previous.hints.some(hint => hint.expiresAt <= context.now))) return fallback()
-      const hints = previous?.hints ?? []
-      const last = previous?.guidance ?? ''
+      // Only replay external data within its admitted turn, while still present.
+      const hints = previous?.hints.filter(h => !h.externalTurn || (context.external && h.externalTurn === promptId)) ?? []
+      const last = previous && previous.hints.length === hints.length ? previous.guidance : ''
       if (last !== context.guidance) {
         if (previous?.length === messages.length || hints.length >= MAX_HINTS) return fallback()
         const text = context.guidance
@@ -83,7 +84,7 @@ export function createChronologicalContext() {
             + JSON.stringify(context.guidance).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')
           : 'Symbiosis Brain: No current guidance. Earlier Brain guidance no longer applies.'
         if (text.length + hints.reduce((total, hint) => total + hint.text.length, 0) > MAX_REPLAY_CHARS) return fallback()
-        next.hints = [...hints, { after: messages.length, text, expiresAt: context.expiresAt }]
+        next.hints = [...hints, { after: messages.length, text, expiresAt: context.expiresAt, externalTurn: context.external ? promptId : undefined }]
       } else next.hints = hints
       const result = [...messages]
       for (let i = next.hints.length - 1; i >= 0; i--) {

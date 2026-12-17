@@ -383,6 +383,12 @@ def _lock_details(group, candidates, changes, repairs, locked):
 
 def _apply_group(group, m, roots, state, manager, locked, changes, repairs, commands) -> GroupResult:
     candidates = tuple(commands)
+    env = _manager_env(roots, state)
+    for r, command in commands.items():
+        if r.layout == "uv-tool" and not r.pinned and manager((*command, "--dry-run"), env, state):
+            return _status(group, "needs_action", "preflight", detail=(
+                f"uv could not verify availability of symbiosis-brain {m.target}. "
+                f"Installed version {r.version} was not changed; no update was attempted for this group.",))
     # Recheck affected files and bindings before any external write. The lease
     # serializes updaters; this also checks for changes by non-updater processes.
     now = _same_group(inspect_existing(m, roots), group)
@@ -410,7 +416,6 @@ def _apply_group(group, m, roots, state, manager, locked, changes, repairs, comm
                                 "preimages": preimages}).encode("utf-8")
             _atomic(journal, entry, None)
             journals[journal] = entry
-        env = _manager_env(roots, state)
         for r, command in commands.items():
             rc = manager(command, env, state)
             if rc:

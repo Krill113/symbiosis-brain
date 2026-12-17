@@ -211,8 +211,6 @@ def _grant_windows_everyone_full_control(path: Path) -> None:
         ],
         check=False,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
     )
     assert result.returncode == 0, result.stderr
 

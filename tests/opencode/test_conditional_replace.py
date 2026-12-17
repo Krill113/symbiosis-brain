@@ -95,7 +95,7 @@ def test_external_writer_cannot_change_target_after_version_check(tmp_path: Path
     user_file.write_text("user replacement", encoding="utf-8")
     swapped = subprocess.run([sys.executable, "-c",
                               "import os,sys; os.replace(sys.argv[1],sys.argv[2])",
-                              str(user_file), str(target)], capture_output=True, text=True, encoding="utf-8", timeout=10, check=False)
+                              str(user_file), str(target)], capture_output=True, timeout=10, check=False)
     release.write_text("continue", encoding="utf-8")
     stdout, stderr = child.communicate(timeout=10)
     assert swapped.returncode != 0, "open target handle must deny pathname rename/delete"

@@ -352,6 +352,50 @@ def test_uv_command_constrains_target_without_creating_a_new_pin(tmp_path, pinne
     assert '--no-sources' in cmd
 
 
+@pytest.mark.parametrize('available', [False, True])
+def test_unpinned_uv_checks_target_before_writing_pending_journal(tmp_path, available):
+    from symbiosis_brain.update.inventory import ProfileRoots
+    from symbiosis_brain.update.runner import update_existing
+
+    tools, bin_dir = tmp_path / 'tools', tmp_path / 'bin'
+    python, package = runtime(tools / 'symbiosis-brain')
+    put(package.parent / 'symbiosis_brain-0.7.4.dist-info/INSTALLER', b'uv\n')
+    shim = bin_dir / Path(binding(python, tmp_path)['command']).name
+    put(python.parent.parent / 'uv-receipt.toml', (
+        '[tool]\nrequirements = [{name="symbiosis-brain"}]\n'
+        f'entrypoints = [{{ name="symbiosis-brain", install-path={json.dumps(str(shim))} }}]\n'
+    ).encode())
+    vault = tmp_path / 'vault'
+    vault.mkdir()
+    config = dump(tmp_path / 'mcp.json', {'mcpServers': {'symbiosis-brain': binding(python, vault)}})
+    home = tmp_path / 'home'
+    home.mkdir()
+    roots = ProfileRoots(home=home, mcp_configs=(config,), uv_tool_dir=tools, uv_tool_bin_dir=bin_dir)
+    uv = tmp_path / 'uv.exe'
+    uv.touch()
+    calls = []
+
+    def manager(command, _, state):
+        calls.append(command)
+        if '--dry-run' in command:
+            assert not list(state.glob('*.json'))
+            return 0 if available else 1
+        assert list(state.glob('*.json'))
+        return fake_install(package) if available else 1
+
+    result = update_existing(manifest(tmp_path), roots, uv=uv, manager=manager, locked=lambda *_: ()).groups[0]
+    if available:
+        assert result.state == 'installed'
+        probe, install = calls
+        assert probe == (*install, '--dry-run')
+    else:
+        assert result.state == 'needs_action'
+        assert '0.7.5' in result.detail[0] and '0.7.4 was not changed' in result.detail[0]
+        assert len(calls) == 1 and '--dry-run' in calls[0]
+        assert (package.parent / 'symbiosis_brain-0.7.4.dist-info').is_dir()
+        assert not list((home / '.symbiosis-brain-update').glob('*.json'))
+
+
 def test_update_ignores_unchanged_custom_global_instructions(tmp_path):
     import os
 

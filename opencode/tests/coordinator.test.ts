@@ -392,11 +392,11 @@ test('block, pending, observed-action, and inactive-session storage have explici
   await coordinator.dispose()
 })
 
-test('a capability-only prepare remains active across TTL while other sessions are created', async () => {
+test('a capability-only prepare remains active while other sessions are created', async () => {
   const clock = new TestClock()
   const capabilities = deferred<Capabilities>()
   let first = true
-  const { coordinator } = harness({ clock, settings: { ttlMs: 100, maxIdleSessions: 1 }, capabilities: async () => first ? (first = false, capabilities.promise) : ({ tools: [], mcp: [], skills: [], revision: 1 }) })
+  const { coordinator } = harness({ clock, settings: { maxIdleSessions: 1 }, capabilities: async () => first ? (first = false, capabilities.promise) : ({ tools: [], mcp: [], skills: [], revision: 1 }) })
   coordinator.begin('one', 'okay', 'task')
   const preparing = coordinator.prepare('one')
   await Promise.resolve()
@@ -409,18 +409,41 @@ test('a capability-only prepare remains active across TTL while other sessions a
   await coordinator.dispose()
 })
 
-test('acknowledgement formatting does not renew retained block expiry', async () => {
+test('time alone never removes advice, but a new task replaces it', async () => {
   const clock = new TestClock()
-  const { coordinator } = harness({ clock, settings: { ttlMs: 100 }, request: async (req) => result(req, req.operation === 'recall' ? [note('ttl-note', 'EXPIRABLE_MEMORY')] : []) })
-  coordinator.begin('s1', 'first synthetic task', 'user')
-  assert.match(await coordinator.prepare('s1'), /EXPIRABLE_MEMORY/)
-  clock.time = 90
-  coordinator.begin('s1', 'okay', 'user')
-  assert.match(await coordinator.prepare('s1'), /EXPIRABLE_MEMORY/)
-  clock.time = 101
-  assert.doesNotMatch(await coordinator.prepare('s1'), /EXPIRABLE_MEMORY/)
-  assert.ok(coordinator.getDiagnostics('s1').includes('snapshot_expired'))
-  await coordinator.dispose()
+  const { coordinator } = harness({ clock, request: async req => result(req,
+    req.operation === 'recall' && req.query === 'first synthetic task' ? [note('retained', 'RETAINED_MEMORY')] : []) })
+  try {
+    coordinator.begin('s1', 'first synthetic task', 'user')
+    const first = await coordinator.prepare('s1')
+    assert.match(first, /RETAINED_MEMORY/)
+    for (const ms of [1_800_001, 7_200_001]) {
+      clock.advanceTo(ms)
+      assert.equal(await coordinator.prepare('s1'), first)
+    }
+    coordinator.begin('s1', 'okay', 'user')
+    assert.equal(await coordinator.prepare('s1'), first)
+    coordinator.begin('s1', 'second synthetic task', 'user')
+    assert.doesNotMatch(await coordinator.prepare('s1'), /RETAINED_MEMORY/)
+  } finally { await coordinator.dispose() }
+})
+
+test('observed actions still rematch after two hours when capabilities really change', async () => {
+  const clock = new TestClock()
+  let revision = 1
+  const { coordinator } = harness({ clock, capabilities: async () => ({ tools: ['bash'], mcp: [], skills: [], revision }),
+    match: async (_, __, ___, rev) => [{ ...note('rule', `RULE_${rev}`, 'action_rule'), capabilityRevision: rev }] })
+  try {
+    coordinator.begin('s', 'work', 'user')
+    await coordinator.prepare('s')
+    coordinator.observeAction('s', { tool: 'bash', shell: 'bash', command: 'git status' })
+    assert.match(await coordinator.prepare('s'), /RULE_1/)
+    clock.advanceTo(7_200_001)
+    revision = 2
+    const changed = await coordinator.prepare('s')
+    assert.match(changed, /RULE_2/)
+    assert.doesNotMatch(changed, /RULE_1/)
+  } finally { await coordinator.dispose() }
 })
 
 test('nonempty helper/retry snapshot is retained and an intentional drain mutant fails the oracle', async () => {

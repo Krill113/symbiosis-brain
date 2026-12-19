@@ -403,6 +403,13 @@ def _run_search_gist(argv: list[str]):
 
     route_allowed = True
     if args.hook_blocks:
+        from symbiosis_brain.retrieval_log import is_user_prompt
+        from symbiosis_brain.recall_dedup import first_prompt_delivery
+        cue = is_user_prompt(prompt, payload) and first_prompt_delivery(
+            args.session_id, payload.get('prompt_id'), prompt,
+        )
+        if args.prompt_from_stdin and not cue:
+            print('N')  # Suppress the user cue, not scoped recall or pending compaction.
         recall_allowed, route_allowed = _hook_prompt_gates(prompt)
         args.skip_memory = args.skip_memory or not recall_allowed
         if not route_allowed:
@@ -428,10 +435,9 @@ def _run_search_gist(argv: list[str]):
         try:
             import time
             from symbiosis_brain.cross_project import Capture, RESERVE_SECONDS, authorized
-            from symbiosis_brain.retrieval_log import SERVICE_QUERY_PREFIXES
             elapsed=time.time()-started_at
             remaining=int(args.cross_project_budget)-elapsed
-            if (0<=elapsed and remaining>RESERVE_SECONDS and not prompt.lstrip().startswith(SERVICE_QUERY_PREFIXES)
+            if (0<=elapsed and remaining>RESERVE_SECONDS and cue
                     and not any(payload.get(key) is not None for key in ('agent_id','agent_type','source'))):
                 shared_vault = _claude_recall_binding(args.claude_prompt_hook, payload.get('cwd'), vault_path)
                 if shared_vault is not False and authorized(vault_path, shared_vault):

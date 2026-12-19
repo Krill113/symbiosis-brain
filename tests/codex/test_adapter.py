@@ -402,11 +402,57 @@ def test_prompt_skips_short_slash_and_affirmation_recall_but_can_route(
             context,
         )
         rendered = result["hookSpecificOutput"].get("additionalContext", "")
+        assert rendered.count("Memory: brain_search, brain_read, brain_lint.") == 1
         if index == 0:
             assert "Use tests." in rendered
         else:
-            assert rendered == ""
+            assert rendered == "Memory: brain_search, brain_read, brain_lint."
     assert prompts == []
+
+
+@pytest.mark.parametrize('payload', [
+    {'prompt': '  <task-notification>completed</task-notification>'},
+    {'prompt': '[Cross-session idle notice] other session stopped'},
+    {'prompt': 'some internal message', 'source': 'system'},
+    {'prompt': 'worker result', 'agent_id': 'helper'},
+])
+def test_notification_does_not_consume_user_cadence(tmp_path, payload):
+    context = _context(tmp_path, project=tmp_path)
+    def submit(data):
+        event = _request(HookEvent.USER_PROMPT_SUBMIT, cwd=tmp_path, payload=data)
+        return handle_event(event, context).get('hookSpecificOutput', {}).get('additionalContext', '')
+
+    assert not submit(payload)
+    text = submit({'prompt': 'yes'})
+    assert 'Before broad code search' in text
+    assert text.count('Memory: brain_search, brain_read, brain_lint.') == 1
+
+
+def test_prompt_cue_survives_recall_failure(tmp_path, monkeypatch):
+    def unavailable(_vault):
+        raise OSError('synthetic unavailable index')
+
+    monkeypatch.setattr(adapter_module, 'open_recall_runtime', unavailable)
+    context = _context(tmp_path, project=tmp_path)
+    event = _request(HookEvent.USER_PROMPT_SUBMIT, cwd=tmp_path,
+                     payload={'prompt': 'Check the synthetic project settings'})
+    result = handle_event(event, context)
+    assert result['hookSpecificOutput']['additionalContext'] == 'Memory: brain_search, brain_read, brain_lint.'
+    assert 'additionalContext' not in handle_event(event, context).get('hookSpecificOutput', {})
+
+
+def test_prompt_retry_is_not_a_new_request(tmp_path):
+    from dataclasses import replace
+
+    context = _context(tmp_path, project=tmp_path)
+    event = _request(HookEvent.USER_PROMPT_SUBMIT, cwd=tmp_path, payload={'prompt': 'yes'})
+    def submit(request):
+        return handle_event(request, context)['hookSpecificOutput'].get('additionalContext', '')
+
+    cue = 'Memory: brain_search, brain_read, brain_lint.'
+    assert submit(event).count(cue) == 1
+    assert submit(event) == ''
+    assert submit(replace(event, turn_id='turn-2')) == cue
 
 
 def test_prompt_context_contains_memory_routes_and_discipline_under_cap(

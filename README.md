@@ -177,7 +177,7 @@ From **0.7.8** on, click **Update Brain** in the Windows tray when an update is 
 uvx --isolated --python 3.13 --no-config --default-index https://pypi.org/simple --from symbiosis-brain==0.7.8 symbiosis-brain update --bootstrap
 ```
 
-[Other installations and update results](https://github.com/Krill113/symbiosis-brain/blob/v0.7.9/docs/updating-brain.md)
+[Other installations and update results](https://github.com/Krill113/symbiosis-brain/blob/v0.7.10/docs/updating-brain.md)
 
 ## Further reading
 

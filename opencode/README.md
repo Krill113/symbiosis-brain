@@ -113,18 +113,30 @@ during work and use `/brain-save` explicitly before leaving.
 
 ## When hints appear
 
+Brain adds a short memory-tools reminder to the request copy of each recognized
+user prompt, not to the stored transcript. Tool steps and retries reuse the
+same reminder in place. This does not depend on getting a search hit.
+
 Brain keeps stable project context at the start of the request. In OpenCode 2,
 new guidance follows the current message or completed tool results, regardless
 of which model you use. There is no model setting to enable. The previous
 `SYMBIOSIS_BRAIN_OPENCODE_STABLE_PREFIX_MODEL` setting is no longer needed.
-When there is no safe message boundary, delivery takes priority over cache reuse.
+A pause alone never withdraws advice. Changes to the task, project or available
+tools can invalidate it. Cross-project advice is confined to its admitted turn.
+OpenCode 2 suppresses repeated notes separately for user prompts (30 minutes)
+and actions (2 minutes). These windows control duplicate delivery, not how long
+advice remains valid. Without a safe message boundary,
+Brain skips dynamic delivery rather than moving hints into the system prompt.
+The previous 16,000-character limit no longer blocks new hints. Each delivery
+is still bounded. A hard memory guard can discard old replay state; compaction
+starts a fresh history and does not receive pending guidance.
 Cross-project hints are not retained for replay after withdrawal. Actual cache
 reuse depends on the provider and the rest of the request. OpenCode 1 keeps
 its existing system hook because its message hook also feeds saved summaries.
 
 ## Update, repair, disable and remove
 
-From 0.7.8 use [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.7.9/docs/updating-brain.md). For the first update from 0.7.7 use the [one-time command](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md). The updater stops on unverified OpenCode ownership or configuration.
+From 0.7.8 use [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.7.10/docs/updating-brain.md). For the first update from 0.7.7 use the [one-time command](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md). The updater stops on unverified OpenCode ownership or configuration.
 
 For a separate repair, use `symbiosis-brain setup opencode --vault <existing-vault> --repair`. Repeat explicit `--config-dir` / `--node` arguments if used at installation. Quit OpenCode before repairing and restart afterwards.
 Use `symbiosis-brain uninstall opencode` to disable/remove this adapter; unqualified `uninstall` retains the existing Claude-client behavior.

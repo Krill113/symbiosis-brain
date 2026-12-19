@@ -215,6 +215,18 @@ so they get 'n/a'. NULL is thereby left with exactly one meaning: the row was
 written by a process older than the column."""
 
 
+def is_user_prompt(prompt: str, payload: dict) -> bool:
+    """UserPromptSubmit can also carry notifications or background-agent work."""
+    return (
+        isinstance(prompt, str)
+        and bool(prompt.strip() or payload.get('attachments'))
+        and not prompt.lstrip().startswith((*SERVICE_QUERY_PREFIXES,
+                                           '[Cross-session idle notice]', '[Cross-session delivery notice]'))
+        and payload.get('source') in (None, 'user')
+        and not any(payload.get(k) is not None for k in ('agent_id', 'agent_type'))
+    )
+
+
 def classify_query(text) -> str:
     """'human' or 'service:<kind>' for a prompt text. Pure; never raises."""
     s = (text or "").lstrip()

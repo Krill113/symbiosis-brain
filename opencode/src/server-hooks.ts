@@ -37,6 +37,13 @@ const SIGNATURE_TOOLS = new Set([
   'symbiosis_brain_brain_write', 'symbiosis_brain_brain_append', 'symbiosis_brain_brain_patch', 'symbiosis_brain_brain_rotate_handoffs',
 ])
 const MAX_HOOK_SESSIONS = 256
+export const MEMORY_CUE = 'Memory: brain_search, brain_read, brain_lint.'
+const SERVICE_PREFIXES = [
+  '<cross-session-message', '[Cross-session idle notice]', '[Cross-session delivery notice]',
+  '<task-notification>', '<agent-message', '<teammate-message', '<system-reminder>',
+  '<local-command-', '[SYSTEM NOTIFICATION',
+]
+export const isServicePrompt = (text: string) => SERVICE_PREFIXES.some(prefix => text.trimStart().startsWith(prefix))
 
 function record(value: unknown): AnyRecord | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as AnyRecord : undefined
@@ -165,6 +172,7 @@ export function createServerHooks(input: ServerHookDependencies, settings: Coord
     const body = textParts(output.parts)
     if (!body) return
     if (isSyntheticContinue(output.parts, body)) return
+    if (!deferred && output.parts.every(part => record(part)?.synthetic === true)) return
     if (messageId) {
       state.seenMessages.add(messageId)
       if (state.seenMessages.size > 256) state.seenMessages.delete(state.seenMessages.values().next().value!)
@@ -182,6 +190,21 @@ export function createServerHooks(input: ServerHookDependencies, settings: Coord
   })
 
   const hooks: Hooks = {
+    'experimental.chat.messages.transform': async (_, output) => safe(() => {
+      // V1: annotate only request copies of previously observed real messages.
+      // The host reads the original array after dispatch, not a replacement array.
+      output.messages.forEach((message, position) => {
+        const { info, parts } = message
+        const state = sessions.get(info.sessionID)
+        if (info.role !== 'user' || !state || state.child || !state.seenMessages.has(info.id)) return
+        const index = parts.findIndex(part => part.type === 'text' && !part.synthetic)
+        const part = parts[index]
+        if (part?.type !== 'text' || isServicePrompt(part.text) || part.text.endsWith(`\n\n${MEMORY_CUE}`)) return
+        const copy = [...parts]
+        copy[index] = { ...part, text: `${part.text}\n\n${MEMORY_CUE}` }
+        output.messages[position] = { ...message, parts: copy }
+      })
+    }),
     'experimental.chat.system.transform': async (hookInput, output) => safe(async () => {
       if (!hookInput.sessionID) return
       await ensureSessionLocation(hookInput.sessionID)
@@ -326,7 +349,8 @@ export function createServerHooks(input: ServerHookDependencies, settings: Coord
     if (state.staleLocation) return undefined
     const location = () => JSON.stringify([state.cwd, state.boundary, state.scope])
     const key = location()
-    const prepared = await coordinator.prepareContext(sessionId, admittedPromptId)
+    // Empty ID means a v2 helper, not the legacy v1 system hook.
+    const prepared = await coordinator.prepareContext(sessionId, admittedPromptId ?? '')
     reportSessionDiagnostics(sessionId)
     if (sessions.get(sessionId) !== state || state.staleLocation || key !== location()) return undefined
     return { ...prepared, location: key }

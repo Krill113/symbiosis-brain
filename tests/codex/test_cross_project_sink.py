@@ -64,7 +64,9 @@ raise SystemExit(supervisor.run_cli(sys.argv[1:]))
     on=run('1')
     assert on.startswith(off+'\n\n[external memory')
     assert 'other/wiki/rotor.md' in on
-    assert run('1','system') == off
+    system = run('1', 'system')
+    assert 'Local packing policy.' in system and '[external memory' not in system
+    assert 'Memory: brain_search' not in system and 'Before broad code search' not in system
     env.pop('SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT')
     assert run('default') == on
     env['SYMBIOSIS_BRAIN_PUBLIC_RECALL_VAULT'] = str(state)

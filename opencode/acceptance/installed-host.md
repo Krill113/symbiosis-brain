@@ -1,5 +1,20 @@
 # Installed-host acceptance
 
+## 0.7.10 candidate: OpenCode 2.6.4 on Windows
+
+`opencode run --standalone --format json -m fixture/probe` exited 0 with a
+disposable profile and a loopback Chat Completions endpoint. A test plugin used
+the built coordinator and v2 hook bridge with a synthetic worker, advancing the
+coordinator clock by 1,800,001 ms per request. The title request had no hint.
+With 0.7.9 the second work request moved guidance to system and changed the
+prefix. With the candidate, all 19 transitions across 20 work requests preserved
+the complete previous message array as a prefix, including the system message.
+The first trial included tool errors. A subsequent candidate run with 19
+successful `read` results and 20 distinct hints of over 3,100 characters each
+preserved all 19 prefixes. Each work request contained exactly one memory
+cue at the original user message, none in the title request. This checks wire
+messages, not real elapsed idle time, model cache hits or full plugin installation.
+
 ## 0.7.6: OpenCode 1.19.6 and 2.5.1 on Windows
 
 Both hosts loaded server and TUI plugins from the same directory tuple. A synthetic project, a disposable profile and a loopback model endpoint were used. With the Brain adapter enabled, a token present only in the synthetic vault appeared in the normal model request. The no-plugin control did not contain the token. These checks cover request delivery, not how any particular model uses the hint.

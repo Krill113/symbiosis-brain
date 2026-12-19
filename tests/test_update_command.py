@@ -206,7 +206,7 @@ def test_external_worker_isolated_and_inherits_redirected_output(tmp_path, tray)
     from tools.build_update_helper import _package_helper
 
     src = Path(__file__).resolve().parents[1] / 'src'
-    manifest_path = src / 'symbiosis_brain' / 'data' / 'update-v0.7.9.json'
+    manifest_path = src / 'symbiosis_brain' / 'data' / 'update-v0.7.10.json'
     archive = _package_helper(tmp_path, manifest_path.read_bytes())
     home = tmp_path / 'home'
     home.mkdir()

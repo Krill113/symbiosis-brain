@@ -1,10 +1,10 @@
-# Updating Brain to 0.7.9
+# Updating Brain to 0.7.10
 
-<!-- symbiosis-brain-update v0.7.9 -->
+<!-- symbiosis-brain-update v0.7.10 -->
 
-**On 0.7.8?** Select **Update Brain** when the Windows tray offers the update, or run `symbiosis-brain update`. An agent can run that same command. Checking for updates does not install anything.
+**On 0.7.9?** Select **Update Brain** when the Windows tray offers the update, or run `symbiosis-brain update`. An agent can run that same command. Checking for updates does not install anything.
 
-This release's updater supports the published 0.7.8 baseline, including dedicated pip environments. Do not upgrade the package first. Leave your global instructions, skills, configuration and working copies in place.
+This release's updater supports the published 0.7.9 baseline, including dedicated pip environments. Do not upgrade the package first. Leave your global instructions, skills, configuration and working copies in place.
 
 **For agents:** run the command, report the outcome and stop. If blocked, relay the specific next action. Do not unpack the updater, write scripts, kill processes, convert a source checkout, edit profiles or run setup to bypass a check.
 
@@ -20,8 +20,8 @@ After restarting, check Brain's running version and knowledge folder. For integr
 
 ## Other installations
 
-- **No uv, dedicated pip environment:** use a trusted base Python 3.12+ outside that environment. [Download the official updater](https://github.com/Krill113/symbiosis-brain/releases/download/v0.7.9/symbiosis-brain-update-v0.7.9.pyz) from the [release](https://github.com/Krill113/symbiosis-brain/releases/tag/v0.7.9). Verify the SHA-256 shown there, then run `python -I symbiosis-brain-update-v0.7.9.pyz apply`.
+- **No uv, dedicated pip environment:** use a trusted base Python 3.12+ outside that environment. [Download the official updater](https://github.com/Krill113/symbiosis-brain/releases/download/v0.7.10/symbiosis-brain-update-v0.7.10.pyz) from the [release](https://github.com/Krill113/symbiosis-brain/releases/tag/v0.7.10). Verify the SHA-256 shown there, then run `python -I symbiosis-brain-update-v0.7.10.pyz apply`.
 - **Editable installation:** keep it developer-managed. Follow the [source checkout procedure](claude-code-setup.md#upgrade-or-repair), not a conversion to PyPI.
-- **On 0.7.7:** use the [0.7.8 guide](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md) to reach 0.7.8 first. For older versions, start with the guide for the applicable earlier transition.
+- **On 0.7.8:** use the [0.7.9 guide](https://github.com/Krill113/symbiosis-brain/blob/v0.7.9/docs/updating-brain.md) to reach 0.7.9 first. For older versions, start with the guide for the applicable earlier transition.
 
 For diagnostics, `symbiosis-brain update-status --json` reads the cached release check; `--refresh` requests a new one. Set `SYMBIOSIS_BRAIN_UPDATE_CHECK=off` to disable background checks. The release archive retains `inspect --json` and `update --json` for advanced use. Use `--help` for nonstandard profiles. Never guess an unverified launcher or grant a client's hook trust on someone else's behalf.

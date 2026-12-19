@@ -1,6 +1,6 @@
 import type { Hooks } from '@opencode-ai/plugin'
 import { createChronologicalContext, type RequestMessage } from './chronological-context.ts'
-import type { V2AdapterHooks, V2Preparation } from './server-hooks.ts'
+import { isServicePrompt, MEMORY_CUE, type V2AdapterHooks } from './server-hooks.ts'
 
 // The Promise plugin API of OpenCode 2.5.1; only the fields used here.
 type Register<Events> = <K extends keyof Events>(name: K, callback: (event: Events[K]) => Promise<void>) => Promise<void>
@@ -32,7 +32,7 @@ export async function wireV2Hooks(ctx: V2Context, hooks: AdapterHooks, onTools: 
   const controller = new AbortController()
   let events: Promise<void> | undefined
   const replay = createChronologicalContext()
-  const prompts = new Map<string, { id: string; ready: boolean; root: boolean }>()
+  const prompts = new Map<string, { id: string; ready: boolean; root: boolean; users: Set<string> }>()
   const reset = (id: string) => { prompts.delete(id); replay.drop(id) }
   const cleanup = async () => {
     controller.abort()
@@ -45,12 +45,15 @@ export async function wireV2Hooks(ctx: V2Context, hooks: AdapterHooks, onTools: 
     // v2's shell hook offers neither target locality nor session identity. It
     // must not receive the local Python and vault paths for a remote shell.
     await ctx.session.hook('prompt', async ({ sessionID, messageID, prompt }) => {
-      const pending = { id: messageID, ready: false, root: false }
+      const users = prompts.get(sessionID)?.users ?? new Set<string>()
+      const pending = { id: messageID, ready: false, root: false, users }
       prompts.delete(sessionID)
       prompts.set(sessionID, pending)
       if (prompts.size > 128) reset(prompts.keys().next().value!)
       const session = await ctx.session.get({ sessionID }).catch(() => undefined)
       pending.root = session?.id === sessionID && !session.parentID
+      if (pending.root && messageID && !isServicePrompt(prompt.text)) users.add(messageID)
+      if (users.size > 1024) users.delete(users.values().next().value!)
       const input = { sessionID, messageID, agent: session?.agent, model: session?.model && modelSelection(session.model) }
       const output = { message: { id: messageID } as never, parts: [{ type: 'text', text: prompt.text } as never] }
       if (hooks.observeV2Prompt) await hooks.observeV2Prompt(input, output, { root: pending.root })
@@ -62,34 +65,28 @@ export async function wireV2Hooks(ctx: V2Context, hooks: AdapterHooks, onTools: 
       const { sessionID } = request
       const pending = prompts.get(sessionID)
       if (hooks.prepareV2Context) {
-        const admitted = request.messages?.findLast(message => message.role === 'user')?.id
-        const project = pending?.ready && pending.root && request.messages
-        let prepared: V2Preparation | undefined
+        const messages = request.messages
+        const admitted = messages?.findLast(message => message.role === 'user')?.id
+        if (!messages?.length) return
         try {
-          prepared = await hooks.prepareV2Context(sessionID, admitted)
-          if (prompts.get(sessionID) !== pending) { replay.drop(sessionID); return }
-          if (prepared && pending && pending.id !== admitted) {
-            // A queued prompt has not entered this request yet.
-            const { bootstrap } = prepared
-            if (bootstrap && !request.system.some(part => part.text === bootstrap)) request.system.push({ type: 'text', text: bootstrap })
-            return
-          }
-          if (prepared && project) {
-            const { bootstrap } = prepared
-            const projected = replay.project(sessionID, pending.id, project, prepared)
-            if (projected) {
-              if (bootstrap && !request.system.some(part => part.text === bootstrap)) request.system.push({ type: 'text', text: bootstrap })
-              request.messages = projected
-              return
-            }
-          } else replay.drop(sessionID)
+          const prepared = await hooks.prepareV2Context(sessionID, admitted)
+          if (!prepared || prompts.get(sessionID) !== pending) { replay.drop(sessionID); return }
+          const { bootstrap } = prepared
+          if (bootstrap && !request.system.some(part => part.text === bootstrap)) request.system.push({ type: 'text', text: bootstrap })
+          // Never put dynamic guidance in system, even when it must wait for a safe boundary.
+          const current = pending?.ready && pending.id === admitted ? admitted : undefined
+          const projected = replay.project(sessionID, current, messages, prepared)
+          if (projected) request.messages = projected
         } catch { replay.drop(sessionID) }
-        if (!prepared) {
-          replay.drop(sessionID)
-          return
+        finally {
+          // Prompt IDs, not user-role lookalikes, identify genuine requests. Recreate
+          // the same cue in place on retries; do not mutate a persisted host message.
+          if (pending?.users.size && request.messages) request.messages = request.messages.map(message => {
+            if (message.role !== 'user' || !message.id || !pending.users.has(message.id)) return message
+            if (!Array.isArray(message.content) || message.content.some(p => p.type === 'text' && p.text === MEMORY_CUE)) return message
+            return { ...message, content: [...message.content, { type: 'text', text: MEMORY_CUE }] }
+          })
         }
-        const text = [prepared.bootstrap, prepared.guidance].filter(Boolean).join('\n\n')
-        if (text && !request.system.some(part => part.text === text)) request.system.push({ type: 'text', text })
         return
       }
       const output = { system: request.system.map(part => part.text) }
@@ -98,11 +95,9 @@ export async function wireV2Hooks(ctx: V2Context, hooks: AdapterHooks, onTools: 
       request.system.push(...output.system.slice(count).map(text => ({ type: 'text' as const, text })))
     })
     await ctx.session.hook('compaction', async (request) => {
-      reset(request.sessionID)
-      const output = { context: request.system.map(part => part.text) }
-      const count = output.context.length
-      await hooks['experimental.session.compacting']?.({ sessionID: request.sessionID }, output)
-      request.system.push(...output.context.slice(count).map(text => ({ type: 'text' as const, text })))
+      // Compaction can run ahead of queued input. Do not feed that input's
+      // guidance to the summarizer or forget which real prompts are queued.
+      replay.drop(request.sessionID)
     })
     const toolInput = (event: Tool) => ({ tool: event.tool, sessionID: event.sessionID, callID: event.id })
     await ctx.tool.hook('execute.before', async (event) => {

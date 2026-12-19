@@ -5,7 +5,8 @@ import type { ContextBlock, ContextRequest, ContextResult, Origin } from './prot
 import type { WorkerPool } from './worker-pool.ts'
 
 const DEFAULT_BUDGET_MS = 1_500
-const DEFAULT_TTL_MS = 30 * 60_000
+// Match prompt_recall_dedup_ttl_seconds and recall_dedup_ttl_seconds, independently of retention.
+const SEEN_MS = { prompt: 30 * 60_000, action: 2 * 60_000 }
 const DEFAULT_MAX_IDLE_SESSIONS = 128
 const DEFAULT_BLOCK_LIMIT = 5
 const DEFAULT_SNAPSHOT_CHARS = 4_000
@@ -22,7 +23,6 @@ export interface SessionLocation { cwd: string; boundary?: string; scope?: strin
 
 export interface CoordinatorSettings extends SessionLocation {
   prepareBudgetMs?: number
-  ttlMs?: number
   maxIdleSessions?: number
   blockLimit?: number
   snapshotChars?: number
@@ -37,9 +37,10 @@ export type CapabilityProvider = (sessionId: string, deadline: number) => Promis
 
 export interface ObservedAction { tool: string; query?: string; shell?: 'bash' | 'powershell'; command?: string }
 
-interface ContextParts { bootstrap: string; guidance: string; external: boolean }
-export interface PreparedContext extends ContextParts { now: number; expiresAt: number }
-const emptyContext: PreparedContext = { bootstrap: '', guidance: '', external: false, now: 0, expiresAt: 0 }
+type RetainedBlock = ContextBlock & { channels?: Set<keyof typeof SEEN_MS> }
+interface ContextParts { bootstrap: string; guidance: string; external: boolean; localGuidance?: string; memories?: RetainedBlock[] }
+export interface PreparedContext extends ContextParts { onDelivery?: () => void }
+const emptyContext: PreparedContext = { bootstrap: '', guidance: '', external: false }
 const combined = ({ bootstrap, guidance }: ContextParts) => [bootstrap, guidance].filter(Boolean).join('\n\n')
 
 export interface Coordinator {
@@ -72,10 +73,10 @@ interface SessionState {
   deferredRoute?: { promptId: string; query: string }
   location: SessionLocation
   capabilities: Capabilities
-  blocks: Map<string, ContextBlock>
-  blockExpires: Map<string, number>
+  blocks: Map<string, RetainedBlock>
+  seen: Map<string, number>
   pending: Map<string, PendingJob>
-  observedActions: Map<string, RetainedAction>
+  observedActions: Map<string, NormalizedObservedAction>
   activePrepares: number
   prepareSequence: number
   capabilitySequence: number
@@ -86,9 +87,8 @@ interface SessionState {
   snapshot?: ContextParts
   recallWindow?: { generation: number; deadline: number }
   stagedRecall?: string
-  external?: { generation: number; expires: number; text: string }
+  external?: { generation: number; text: string }
   snapshotGeneration: number
-  snapshotExpires: number
   lastActivity: number
   diagnostics: string[]
 }
@@ -103,7 +103,6 @@ interface NormalizedObservedAction {
   attemptedRevision?: number
   retryAfterPrepare?: number
 }
-interface RetainedAction { action: NormalizedObservedAction; expiresAt: number }
 
 function safeQuery(source: string): string {
   const query = source.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi, '[private key omitted]')
@@ -170,6 +169,7 @@ function formatSnapshotParts(bootstrap: Iterable<ContextBlock>, blocks: Iterable
     remainingBoot -= section.length + 2
   }
   const hintSections: string[] = []
+  const memories: RetainedBlock[] = []
   let total = 0
   for (const block of chosen) {
     const available = totalCap - total - (hintSections.length ? 2 : 0)
@@ -177,11 +177,13 @@ function formatSnapshotParts(bootstrap: Iterable<ContextBlock>, blocks: Iterable
     const section = structural(block, available)
     if (section.length > available) continue
     hintSections.push(section)
+    if (block.category === 'memory') memories.push(block)
     total += section.length + 2
   }
-  const external = !!suffix && hintSections.join('\n\n').length + (hintSections.length ? 2 : 0) + suffix.length <= totalCap
-  if (external && suffix) hintSections.push(suffix)
-  return { bootstrap: bootstrapSections.join('\n\n'), guidance: hintSections.join('\n\n'), external }
+  const localGuidance = hintSections.join('\n\n')
+  const external = !!suffix && localGuidance.length + (localGuidance ? 2 : 0) + suffix.length <= totalCap
+  const guidance = external ? [localGuidance, suffix].filter(Boolean).join('\n\n') : localGuidance
+  return { bootstrap: bootstrapSections.join('\n\n'), guidance, external, localGuidance, memories }
 }
 
 export function formatSnapshot(...args: Parameters<typeof formatSnapshotParts>): string {
@@ -199,7 +201,6 @@ export function createCoordinator(
   let disposed = false
   let disposePromise: Promise<void> | undefined
   const prepareBudget = Number.isSafeInteger(settings.prepareBudgetMs) && settings.prepareBudgetMs! > 0 ? settings.prepareBudgetMs! : DEFAULT_BUDGET_MS
-  const ttl = Number.isSafeInteger(settings.ttlMs) && settings.ttlMs! > 0 ? settings.ttlMs! : DEFAULT_TTL_MS
   const maxIdle = Number.isSafeInteger(settings.maxIdleSessions) && settings.maxIdleSessions! > 0 ? settings.maxIdleSessions! : DEFAULT_MAX_IDLE_SESSIONS
   const maxRetainedBlocks = Number.isSafeInteger(settings.maxRetainedBlocks) && settings.maxRetainedBlocks! > 0 ? settings.maxRetainedBlocks! : 64
   const maxPendingPerSession = Number.isSafeInteger(settings.maxPendingPerSession) && settings.maxPendingPerSession! > 0 ? settings.maxPendingPerSession! : 32
@@ -216,15 +217,16 @@ export function createCoordinator(
     let state = sessions.get(sessionId)
     const location = locationFor(sessionId)
     if (!state) {
-      state = { id: sessionId, generation: 0, location, capabilities: emptyCapabilities(), blocks: new Map(), blockExpires: new Map(), pending: new Map(), observedActions: new Map(), activePrepares: 0, prepareSequence: 0, capabilitySequence: 0, latestCapabilityObservation: 0, routeDescriptors: [], snapshotGeneration: -1, snapshotExpires: 0, lastActivity: clock.now(), diagnostics: [] }
+      state = { id: sessionId, generation: 0, location, capabilities: emptyCapabilities(), blocks: new Map(), seen: new Map(), pending: new Map(), observedActions: new Map(), activePrepares: 0, prepareSequence: 0, capabilitySequence: 0, latestCapabilityObservation: 0, routeDescriptors: [], snapshotGeneration: -1, lastActivity: clock.now(), diagnostics: [] }
       sessions.set(sessionId, state)
     } else if (state.location.scope !== location.scope || state.location.cwd !== location.cwd || state.location.boundary !== location.boundary) {
       state.generation += 1
       state.routeQuery = undefined
       state.deferredRoute = undefined
       state.location = location
+      state.external = undefined
+      state.seen.clear()
       state.blocks.clear()
-      state.blockExpires.clear()
       state.observedActions.clear()
       for (const job of state.pending.values()) job.controller.abort()
       state.pending.clear()
@@ -266,29 +268,34 @@ export function createCoordinator(
       && (kind === 'recall' || state.capabilities.revision === revision)
   }
 
-  function storeBlock(state: SessionState, block: ContextBlock): void {
+  function storeBlock(state: SessionState, block: RetainedBlock): void {
     const old = state.blocks.get(block.id)
     if (old && old.text === block.text && old.priority >= block.priority && old.category === block.category) return
     if (old && old.priority > block.priority && old.text !== block.text) return
     state.blocks.set(block.id, block)
-    state.blockExpires.set(block.id, clock.now() + ttl)
     while (state.blocks.size > maxRetainedBlocks) {
       const oldestLowest = [...state.blocks.values()].sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id))[0]
       if (!oldestLowest) break
       state.blocks.delete(oldestLowest.id)
-      state.blockExpires.delete(oldestLowest.id)
       diagnostic(state, 'retained_block_overflow')
     }
     state.snapshot = undefined
     state.snapshotGeneration = -1
   }
 
-  function accept(state: SessionState, frame: ContextResult, generation: number, revision: number, kind: PendingJob['kind']): void {
+  function accept(state: SessionState, frame: ContextResult, generation: number, revision: number, kind: PendingJob['kind'], origin?: Origin): void {
     if (!valid(state, generation, revision, kind) || frame.sessionId !== state.id || frame.generation !== generation) return
     if (kind !== 'recall' && frame.capabilityRevision !== state.capabilities.revision) return
     for (const block of frame.blocks) {
       if ((block.category === 'route' || block.category === 'action_rule') && block.capabilityRevision !== state.capabilities.revision) continue
-      storeBlock(state, block)
+      if (block.category === 'memory') {
+        const channel = origin === 'action' ? 'action' : 'prompt'
+        if ((state.seen.get(`${channel}:${block.id}`) ?? 0) > clock.now()) continue
+        const prior = state.blocks.get(block.id)
+        const channels = prior?.text === block.text && prior.channels ? prior.channels : new Set<keyof typeof SEEN_MS>()
+        channels.add(channel)
+        storeBlock(state, { ...block, channels })
+      } else storeBlock(state, block)
     }
     if (frame.status === 'degraded') for (const item of frame.diagnostics) diagnostic(state, item)
     else if (kind === 'recall' && frame.blocks.length === 0) diagnostic(state, 'recall_zero_hits')
@@ -363,15 +370,14 @@ export function createCoordinator(
   }
 
   function rematchObservedActions(state: SessionState): void {
-    for (const [key, retained] of state.observedActions) {
-      if (retained.expiresAt <= clock.now()) { state.observedActions.delete(key); continue }
-      if (retained.action.attemptedGeneration === state.generation && retained.action.attemptedRevision === state.capabilities.revision) {
-        if (retained.action.retryAfterPrepare === undefined || state.prepareSequence < retained.action.retryAfterPrepare) continue
-        retained.action.attemptedGeneration = undefined
-        retained.action.attemptedRevision = undefined
-        retained.action.retryAfterPrepare = undefined
+    for (const action of state.observedActions.values()) {
+      if (action.attemptedGeneration === state.generation && action.attemptedRevision === state.capabilities.revision) {
+        if (action.retryAfterPrepare === undefined || state.prepareSequence < action.retryAfterPrepare) continue
+        action.attemptedGeneration = undefined
+        action.attemptedRevision = undefined
+        action.retryAfterPrepare = undefined
       }
-      scheduleActionMatch(state, retained.action)
+      scheduleActionMatch(state, action)
     }
   }
 
@@ -387,13 +393,14 @@ export function createCoordinator(
       const frame = await pool.request(req, signal, (baseline) => {
         baselineDelivered = true
         if (valid(state, generation, revision, 'recall')) state.stagedRecall = key
-        accept(state, baseline, generation, revision, 'recall')
+        accept(state, baseline, generation, revision, 'recall', origin)
       })
-      if (!baselineDelivered) accept(state, frame, generation, revision, 'recall')
+      if (!baselineDelivered) accept(state, frame, generation, revision, 'recall', origin)
       const window = state.recallWindow
       if (baselineDelivered && frame.suffix && origin === 'user' && !signal.aborted
         && valid(state, generation, revision, 'recall') && (!window || window.generation !== generation || clock.now() < window.deadline)) {
-        state.external = { generation, expires: clock.now() + ttl, text: frame.suffix }
+        state.external = { generation, text: frame.suffix }
+        state.snapshot = undefined
       }
     })
   }
@@ -417,7 +424,7 @@ export function createCoordinator(
     if (state.routeQuery === query) return
     state.routeQuery = query
     for (const [key, job] of state.pending) if (job.kind === 'routes') { job.controller.abort(); state.pending.delete(key) }
-    for (const [id, block] of state.blocks) if (block.category === 'route') { state.blocks.delete(id); state.blockExpires.delete(id) }
+    for (const [id, block] of state.blocks) if (block.category === 'route') { state.blocks.delete(id) }
     state.snapshot = undefined
     state.snapshotGeneration = -1
     scheduleRoutes(state)
@@ -443,7 +450,7 @@ export function createCoordinator(
     state.snapshotGeneration = -1
     for (const [key, job] of state.pending) if (job.kind === 'routes' || job.kind === 'action') { job.controller.abort(); state.pending.delete(key) }
     state.routeDescriptors = []
-    for (const [id, block] of state.blocks) if ((block.category === 'route' || block.category === 'action_rule') && block.capabilityRevision !== capabilities.revision) { state.blocks.delete(id); state.blockExpires.delete(id) }
+    for (const [id, block] of state.blocks) if ((block.category === 'route' || block.category === 'action_rule') && block.capabilityRevision !== capabilities.revision) { state.blocks.delete(id) }
     scheduleRoutes(state)
   }
 
@@ -453,7 +460,7 @@ export function createCoordinator(
     applyCaps(state, capabilities)
   }
 
-  function scheduleBootstrap(state: SessionState): void {
+  function scheduleBootstrap(state: SessionState, refreshPrefix = false): void {
     const generation = state.generation
     const revision = state.capabilities.revision
     if (state.bootstrapPromise) return
@@ -462,6 +469,13 @@ export function createCoordinator(
     state.bootstrapController = bootstrapController
     const bootstrapPromise = pool.request(req, bootstrapController.signal).then((frame) => {
       if (disposed || sessions.get(state.id) !== state || state.generation !== generation || frame.sessionId !== state.id || frame.generation !== generation) return
+      if (refreshPrefix && frame.status === 'ok') {
+        for (const [id, old] of state.blocks) {
+          if (old.category !== 'bootstrap' || frame.blocks.some(b => b.category === 'bootstrap' && b.id === id)) continue
+          state.blocks.delete(id)
+          state.snapshot = undefined
+        }
+      }
       for (const block of frame.blocks) if (block.category === 'bootstrap') {
         storeBlock(state, block)
       }
@@ -469,18 +483,20 @@ export function createCoordinator(
     state.bootstrapPromise = bootstrapPromise
   }
 
-  function expire(state: SessionState): void {
-    let expired = false
-    for (const [id, expires] of state.blockExpires) if (expires <= clock.now()) {
-      state.blockExpires.delete(id)
-      state.blocks.delete(id)
-      expired = true
-    }
-    if (expired) {
-      state.snapshot = undefined
-      state.snapshotGeneration = -1
-      diagnostic(state, 'snapshot_expired')
-    }
+  function prepared(state: SessionState, snapshot: ContextParts): PreparedContext {
+    // Only an admitted v2 message counts, not a queued prompt or a helper request.
+    return { ...snapshot, onDelivery() {
+      const now = clock.now()
+      for (const block of snapshot.memories ?? []) {
+        for (const channel of block.channels ?? []) {
+          const key = `${channel}:${block.id}`
+          if ((state.seen.get(key) ?? 0) > now) continue
+          state.seen.delete(key)
+          state.seen.set(key, now + SEEN_MS[channel])
+          if (state.seen.size > 256) state.seen.delete(state.seen.keys().next().value!)
+        }
+      }
+    } }
   }
 
   async function raceDeadline<T>(promise: Promise<T>, deadline: number, deadlinePromise?: Promise<void>): Promise<{ hit: true; value: T } | { hit: false }> {
@@ -513,6 +529,7 @@ export function createCoordinator(
       const generation = state.generation + (origin === 'user' || origin === 'task' ? 1 : 0)
       if (generation !== state.generation) {
         state.generation = generation
+        state.external = undefined
         state.deferredRoute = undefined
         for (const job of state.pending.values()) job.controller.abort()
         state.pending.clear()
@@ -524,7 +541,7 @@ export function createCoordinator(
           const query = origin === 'user' ? safeQuery(text) || undefined : undefined
           state.routeQuery = deferRoute ? undefined : query
           if (deferRoute?.promptId && query) state.deferredRoute = { promptId: deferRoute.promptId, query }
-          for (const [id, block] of state.blocks) if (block.category !== 'bootstrap') { state.blocks.delete(id); state.blockExpires.delete(id) }
+          for (const [id, block] of state.blocks) if (block.category !== 'bootstrap') { state.blocks.delete(id) }
           state.observedActions.clear()
           state.snapshot = undefined
           state.snapshotGeneration = -1
@@ -545,7 +562,7 @@ export function createCoordinator(
       const normalized: NormalizedObservedAction = { tool: action.tool.slice(0, 100), shell: action.shell, command }
       const key = normalizeKey(`${normalized.tool}\0${normalized.shell}\0${normalized.command}`)
       state.observedActions.delete(key)
-      state.observedActions.set(key, { action: normalized, expiresAt: clock.now() + ttl })
+      state.observedActions.set(key, normalized)
       while (state.observedActions.size > maxObservedActions) {
         state.observedActions.delete(state.observedActions.keys().next().value!)
         diagnostic(state, 'observed_action_overflow')
@@ -560,7 +577,6 @@ export function createCoordinator(
       state.activePrepares += 1
       state.prepareSequence += 1
       try {
-        expire(state)
         const generation = state.generation
         const deadline = clock.now() + prepareBudget
         if (state.recallWindow?.generation !== generation) state.recallWindow = { generation, deadline }
@@ -569,26 +585,24 @@ export function createCoordinator(
         const capWait = await raceDeadline(caps, deadline, waitUntilDeadline)
         if (!capWait.hit) diagnostic(state, 'prepare_timeout')
         if (generation !== state.generation) return emptyContext
-        scheduleBootstrap(state)
+        scheduleBootstrap(state, !!admittedPromptId)
         rematchObservedActions(state)
         const hasCurrentWork = pendingForPrepare(state, generation).length > 0
-        if (!hasCurrentWork && (state.snapshot?.bootstrap || state.snapshot?.guidance) && state.snapshotExpires > clock.now() && state.snapshotGeneration === generation) {
-          return { ...state.snapshot, now: clock.now(), expiresAt: state.snapshotExpires }
+        if (!hasCurrentWork && (state.snapshot?.bootstrap || state.snapshot?.guidance) && state.snapshotGeneration === generation) {
+          return prepared(state, state.snapshot)
         }
         const allReady = await waitForPending(state, generation, deadline, waitUntilDeadline)
         if (!allReady) diagnostic(state, 'prepare_timeout')
         if (generation !== state.generation) return emptyContext
-        expire(state)
-        for (const [id, block] of state.blocks) if ((block.category === 'route' || block.category === 'action_rule') && block.capabilityRevision !== state.capabilities.revision) { state.blocks.delete(id); state.blockExpires.delete(id) }
+        for (const [id, block] of state.blocks) if ((block.category === 'route' || block.category === 'action_rule') && block.capabilityRevision !== state.capabilities.revision) { state.blocks.delete(id) }
         if (state.bootstrapPromise && clock.now() < deadline) await raceDeadline(state.bootstrapPromise, deadline, waitUntilDeadline)
         if (generation !== state.generation) return emptyContext
         const boot = [...state.blocks.values()].filter((block) => block.category === 'bootstrap')
         const rest = [...state.blocks.values()].filter((block) => block.category !== 'bootstrap')
-        const suffix = state.external?.generation === generation && state.external.expires > clock.now() ? state.external.text : undefined
+        const suffix = state.external?.generation === generation ? state.external.text : undefined
         state.snapshot = formatSnapshotParts(boot, rest, settings, suffix)
         state.snapshotGeneration = generation
-        state.snapshotExpires = Math.min(...state.blockExpires.values(), suffix ? state.external!.expires : Infinity)
-        return { ...state.snapshot, now: clock.now(), expiresAt: state.snapshotExpires }
+        return prepared(state, state.snapshot)
       } finally {
         state.activePrepares = Math.max(0, state.activePrepares - 1)
         state.lastActivity = clock.now()
@@ -610,12 +624,12 @@ export function createCoordinator(
     },
     drop(sessionId) {
       const state = sessions.get(sessionId)
-      if (state) { for (const job of state.pending.values()) job.controller.abort(); state.bootstrapController?.abort(); state.pending.clear(); state.blocks.clear(); state.blockExpires.clear(); state.observedActions.clear(); state.snapshot = undefined; sessions.delete(sessionId) }
+      if (state) { for (const job of state.pending.values()) job.controller.abort(); state.bootstrapController?.abort(); state.pending.clear(); state.blocks.clear(); state.observedActions.clear(); state.snapshot = undefined; sessions.delete(sessionId) }
     },
     async dispose() {
       if (disposePromise) return disposePromise
       disposed = true
-      for (const state of sessions.values()) { for (const job of state.pending.values()) job.controller.abort(); state.bootstrapController?.abort(); state.blocks.clear(); state.blockExpires.clear(); state.observedActions.clear() }
+      for (const state of sessions.values()) { for (const job of state.pending.values()) job.controller.abort(); state.bootstrapController?.abort(); state.blocks.clear(); state.observedActions.clear() }
       sessions.clear()
       disposePromise = Promise.allSettled([pool.dispose(), actionMatcher.dispose()]).then(() => undefined)
       return disposePromise

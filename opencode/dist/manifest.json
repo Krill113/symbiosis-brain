@@ -69,13 +69,13 @@
     },
     {
       "path": "src/chronological-context.ts",
-      "sha256": "6a5ba9da51fb5dfe45b97e7133c429e41207dbea9dd22b3eb3a1b111bb5fe872",
-      "size": 5298
+      "sha256": "c7f6a64e2fc3e1511818704b2ad151c0d65eda05add73c9dee5dd4c88220adf0",
+      "size": 5792
     },
     {
       "path": "src/coordinator.ts",
-      "sha256": "4775df45eef6d71af897ceeecf5b116f4f0806704791f177233f57724c0a1d9f",
-      "size": 33417
+      "sha256": "1056a86a284f7b65aa61765fb9b5e701ede43f44506867dc001e99cefccf5bfc",
+      "size": 33893
     },
     {
       "path": "src/host-ui.ts",
@@ -104,13 +104,13 @@
     },
     {
       "path": "src/server-hooks.ts",
-      "sha256": "3ecc5f5981fcafc2b025cc38adc34e3e397e0ff4d36191033baa8f16cb6369fc",
-      "size": 16678
+      "sha256": "05f3c39a41a62bfb23acfcae309f849d379cc06e2f897d12cdd359976d93458f",
+      "size": 18197
     },
     {
       "path": "src/server-v2.ts",
-      "sha256": "195994898fc691507599cf8718118d96378edcbe1ddf2cdf8c4e66863cf9e6be",
-      "size": 8329
+      "sha256": "7c53f074334973226cfc7b630362706cb921eb06dc103e6cb4d960ad235c23f2",
+      "size": 8496
     },
     {
       "path": "src/status-view.ts",
@@ -321,13 +321,13 @@
     },
     {
       "path": "src/chronological-context.ts",
-      "sha256": "6a5ba9da51fb5dfe45b97e7133c429e41207dbea9dd22b3eb3a1b111bb5fe872",
-      "size": 5298
+      "sha256": "c7f6a64e2fc3e1511818704b2ad151c0d65eda05add73c9dee5dd4c88220adf0",
+      "size": 5792
     },
     {
       "path": "src/coordinator.ts",
-      "sha256": "4775df45eef6d71af897ceeecf5b116f4f0806704791f177233f57724c0a1d9f",
-      "size": 33417
+      "sha256": "1056a86a284f7b65aa61765fb9b5e701ede43f44506867dc001e99cefccf5bfc",
+      "size": 33893
     },
     {
       "path": "src/host-ui.ts",
@@ -356,13 +356,13 @@
     },
     {
       "path": "src/server-hooks.ts",
-      "sha256": "3ecc5f5981fcafc2b025cc38adc34e3e397e0ff4d36191033baa8f16cb6369fc",
-      "size": 16678
+      "sha256": "05f3c39a41a62bfb23acfcae309f849d379cc06e2f897d12cdd359976d93458f",
+      "size": 18197
     },
     {
       "path": "src/server-v2.ts",
-      "sha256": "195994898fc691507599cf8718118d96378edcbe1ddf2cdf8c4e66863cf9e6be",
-      "size": 8329
+      "sha256": "7c53f074334973226cfc7b630362706cb921eb06dc103e6cb4d960ad235c23f2",
+      "size": 8496
     },
     {
       "path": "src/status-view.ts",

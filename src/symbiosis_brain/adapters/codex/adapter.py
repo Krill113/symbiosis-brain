@@ -36,11 +36,13 @@ from symbiosis_brain.adapters.codex.session_state import (
     load_state,
     save_state,
     session_lock,
+    state_path,
 )
 from symbiosis_brain.adapters.codex.sync_launcher import launch_auto_sync
 from symbiosis_brain.adapters.codex.tool_normalizer import normalize_tool_call
 
 
+_MEMORY_CUE = "Memory: brain_search, brain_read, brain_lint."
 _DISCIPLINE_INTERVAL = 10
 _MIN_PROMPT_CHARS = 15
 _BARE_AFFIRMATIONS = frozenset(
@@ -341,8 +343,10 @@ def _render_prompt_context(
     hits: Sequence[Mapping[str, Any]],
     route_hints: Sequence[Mapping[str, Any]],
     discipline: str,
+    *,
+    cue: bool,
 ) -> str:
-    parts: list[str] = []
+    parts = [_MEMORY_CUE] if cue else []
     if hits:
         parts.append(f"[memory: {len(hits)} hits]")
         for hit in hits:
@@ -406,19 +410,33 @@ def _route_only(
         return []
 
 
+class _CueOnly(Exception):
+    """Recall failed after admitting a user turn. Preserve the cue and log the cause."""
+
+
 def _prompt(
     request: HookRequest,
     context: AdapterContext,
     resolution: ScopeResolution | None = None,
 ) -> dict[str, Any]:
+    from symbiosis_brain.retrieval_log import is_user_prompt
+
+    prompt = _prompt_text(request)
+    cue = is_user_prompt(prompt, request.payload)
     resolution = resolution or _resolve(request, context)
 
-    state = _state_update(
-        request.session_id,
-        lambda current: replace_state(current, turn=current.turn + 1),
-    )
-    turn = state.turn if state is not None else 0
-    prompt = _prompt_text(request)
+    def advance(current: SessionState) -> SessionState:
+        nonlocal cue
+        if request.session_id and request.turn_id:
+            from symbiosis_brain.recall_dedup import first_prompt_delivery
+            cue = first_prompt_delivery(
+                current.session_key[:32], request.turn_id, prompt,
+                directory=state_path(request.session_id).parent, prefix='brain-codex-cue-seen-',
+            )
+        return replace_state(current, turn=current.turn + 1) if cue else current
+
+    state = _state_update(request.session_id, advance) if cue else None
+    turn = state.turn if cue and state is not None else 0
     skip_recall = (
         len(prompt.strip()) < _MIN_PROMPT_CHARS
         or _is_slash_or_affirmation(prompt)
@@ -430,11 +448,7 @@ def _prompt(
             and resolution.source == 'marker_v1' and resolution.scope not in (None, 'global')):
         try:
             from symbiosis_brain import cross_project
-            from symbiosis_brain.retrieval_log import SERVICE_QUERY_PREFIXES
-            if (not prompt.lstrip().startswith(('/', *SERVICE_QUERY_PREFIXES))
-                    and not any(request.payload.get(k) is not None for k in ('agent_id', 'agent_type'))
-                    and request.payload.get('source') in (None, 'user')
-                    and cross_project.authorized(context.vault, context.vault)
+            if (cue and cross_project.authorized(context.vault, context.vault)
                     and cross_project.scope_matches(request.payload.get('cwd'), resolution.scope)):
                 optional = cross_project
                 capture = optional.Capture()
@@ -453,11 +467,10 @@ def _prompt(
             context,
             resolution=resolution,
         )
-        runtime_context = open_recall_runtime(context.vault)
         try:
             from symbiosis_brain.adapters.codex.recall import RecallRuntime
 
-            with runtime_context as runtime:
+            with open_recall_runtime(context.vault) as runtime:
                 if isinstance(runtime, RecallRuntime):
                     hits, routes = prompt_recall(
                         prompt,
@@ -474,15 +487,17 @@ def _prompt(
                     )
                 elif context.config.recall.routing_enabled:
                     routes = _route_only(prompt, request, context, resolution)
-        except Exception:
-            raise
+        except Exception as exc:
+            if not cue:
+                raise
+            raise _CueOnly from exc
 
     discipline = codex_discipline_hint(
         turn=turn,
         interval=_DISCIPLINE_INTERVAL,
         routes_fired=bool(routes),
     )
-    rendered = _render_prompt_context(hits, routes, discipline)
+    rendered = _render_prompt_context(hits, routes, discipline, cue=cue)
     baseline = context_response(request.event, additional_context=rendered)
     if capture is None or not capture.completed:
         return baseline
@@ -744,8 +759,10 @@ def handle_event(
             started=started,
             hit_count=hits,
             degraded="internal_error",
-            error_class=type(exc).__name__,
+            error_class=type(exc.__cause__ if isinstance(exc, _CueOnly) else exc).__name__,
         )
+        if isinstance(exc, _CueOnly):
+            return context_response(request.event, additional_context=_MEMORY_CUE)
         return continue_response()
     finally:
         if not failed:

@@ -666,6 +666,7 @@ def delete_state(session_id: str) -> None:
     seen_token = _safe_session(key[:32])
     for prefix in (
         "brain-codex-prompt-seen-",
+        "brain-codex-cue-seen-",
         "brain-codex-action-seen-",
         "brain-codex-route-seen-",
     ):

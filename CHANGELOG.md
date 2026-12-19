@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.10] — 2026-12-19
+
+- Claude Code, Codex and OpenCode now give the agent a short reminder of the available memory tools on user requests, independently of periodic work rules. This reminder does not trigger a search.
+- The uv updater checks that the requested version can be resolved before opening an update journal for an unpinned installation. See the [0.7.10 update guide](https://github.com/Krill113/symbiosis-brain/blob/v0.7.10/docs/updating-brain.md).
+
+### Fixed
+
+- OpenCode no longer withdraws a recommendation just because 30 minutes passed. The 30-minute prompt and 2-minute action windows suppress duplicate notes; they do not expire guidance. OpenCode 2 keeps dynamic guidance out of the system prompt even in long conversations.
+
 ## [0.7.9] — 2026-12-15
 
 - Relevant notes from other projects can appear automatically in a verified shared vault. The launcher can disable cross-project hints or exclude source projects and folders without changing local recall or explicit memory access.

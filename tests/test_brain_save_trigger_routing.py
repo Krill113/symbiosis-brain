@@ -130,6 +130,7 @@ def test_supersede_suppresses_tools_but_keeps_discipline():
     sb = tempfile.mkdtemp()
     try:
         out = _run_route('переименуй FooBar везде', sb, 'supersede')
+        assert out.count('Memory: brain_search, brain_read, brain_lint.') == 1
         assert 'не делегируй, если координация дороже' in out
         assert 'проверь' not in out or 'catalog' not in out
         assert '[route]' in out

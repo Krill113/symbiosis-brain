@@ -156,7 +156,8 @@ if [ "$MODE" = "prompt-check" ]; then
 Делегируй, если сырой вывод засорит контекст или нужен независимый взгляд; не делегируй, если координация дороже самой работы.}"
 
   # ── C7 decompose split (§5.3). Two independently-overridable env vars. ──
-  RULES_DISCIPLINE_TEXT="${SYMBIOSIS_BRAIN_RULES_DISCIPLINE_TEXT:-Доступно: brain_search/brain_read/brain_lint (память+гигиена), субагенты (Explore/general-purpose).
+  RULES_DISCIPLINE_TEXT="${SYMBIOSIS_BRAIN_RULES_DISCIPLINE_TEXT:-Memory: brain_search, brain_read, brain_lint.
+Субагенты: Explore/general-purpose.
 Делегируй, если сырой вывод засорит контекст или нужен независимый взгляд; не делегируй, если координация дороже самой работы.}"
   RULES_TOOLS_TEXT="${SYMBIOSIS_BRAIN_RULES_TOOLS_TEXT:-Перед grep по коду — проверь \`.claude/docs/catalog/\` (если есть) и brain_search.
 Именованный символ: Serena (find_symbol/find_referencing_symbols) до правки.}"
@@ -239,6 +240,7 @@ if [ "$MODE" = "prompt-check" ]; then
       # Each line is tagged data. read -r and parameter expansion never eval it.
       while IFS= read -r LINE; do
         case "$LINE" in
+          N|$'N\r') RULES_ENABLED=false ;;
           S1|$'S1\r') SUPERSEDE_FIRED=1 ;;
           M*) HITS="${HITS}${LINE#M}
 " ;;
@@ -263,6 +265,12 @@ $(printf '%s\n' "$ROUTE_HINTS" | sed 's/^/- /')"
 
   # ── A2: rules ───────────────────────────────────────────
   RULES_BLOCK=""
+  # If search-gist was unavailable, still ignore known notification envelopes.
+  if [ -z "$VAULT" ] || [ "${EXIT:-1}" != 0 ] || [ -z "${BLOCKS:-}" ]; then
+    NOTICE_RE='"prompt"[[:space:]]*:[[:space:]]*"[[:space:]]*(<task-notification>|<cross-session-message|<agent-message|<teammate-message|<system-reminder>|<local-command-|\[SYSTEM NOTIFICATION|\[Cross-session (idle|delivery) notice\])'
+    SERVICE_RE='"(agent_id|agent_type)"[[:space:]]*:[[:space:]]*"|"source"[[:space:]]*:[[:space:]]*"(system|agent|subagent|notification)"'
+    if [[ $INPUT =~ $NOTICE_RE || $INPUT =~ $SERVICE_RE ]]; then RULES_ENABLED=false; fi
+  fi
   if [ "$RULES_ENABLED" = "true" ]; then
     sb_context_read "$SESSION_ID"
     PCT=${SB_CONTEXT_PCT:-unknown}
@@ -312,6 +320,8 @@ $(printf '%s\n' "$ROUTE_HINTS" | sed 's/^/- /')"
       if [ "$CADENCE_HIT" = "1" ]; then
         RULES_BLOCK="[rules — context ${PCT}%]
 ${RULES_TEXT}"
+      elif [ -z "${SYMBIOSIS_BRAIN_RULES_TEXT:-}" ]; then
+        RULES_BLOCK="Memory: brain_search, brain_read, brain_lint."
       fi
     else
       # decompose: DISCIPLINE always; TOOLS on cadence UNLESS a supersede route

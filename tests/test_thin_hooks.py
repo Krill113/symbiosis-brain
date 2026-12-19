@@ -38,7 +38,7 @@ def test_task_notification_skips_memory_and_routes_before_config(prompt, tmp_pat
     monkeypatch.setattr(sys, 'stdout', out)
     monkeypatch.setattr(cli, '_load_pre_action_config', lambda: pytest.fail('notification must not load recall/routing config'))
     assert cli._run_search_gist(['--vault', str(tmp_path), '--prompt-from-stdin', '--hook-blocks']) == 0
-    assert out.getvalue() == 'S0\n'
+    assert out.getvalue() == 'N\nS0\n'
 
 
 @pytest.mark.parametrize('prompt', [
@@ -52,7 +52,7 @@ def test_notification_gate_does_not_hide_other_user_prompts(prompt, monkeypatch)
     assert cli._hook_prompt_gates(prompt) == (True, True)
 
 
-def test_task_notification_keeps_rules_context_compaction_relay_and_turn_counter(tmp_path):
+def test_task_notification_skips_rules_but_keeps_compaction_relay_and_route_counter(tmp_path):
     root = Path(__file__).resolve().parents[1]
     profile = tmp_path / 'home'
     (profile / '.claude').mkdir(parents=True)
@@ -69,11 +69,37 @@ def test_task_notification_keeps_rules_context_compaction_relay_and_turn_counter
         input=json.dumps({'session_id': sid, 'prompt': '<task-notification>synthetic done</task-notification>'}),
         env=env, capture_output=True, text=True, encoding='utf-8', timeout=30)
     assert result.returncode == 0, result.stderr
-    assert '[rules' in result.stdout and 'context 35%' in result.stdout
+    assert '[rules' not in result.stdout and 'brain_search' not in result.stdout
+    assert not (tmp_path / f'brain-rules-turn-counter-{sid}').exists()
     assert 'Compaction was blocked' in result.stdout
     assert '[memory:' not in result.stdout and '[route]' not in result.stdout
     assert (tmp_path / f'brain-route-turn-{sid}').read_text(encoding='utf-8').strip() == '1'
     assert not (tmp_path / f'brain-precompact-pending-{sid}').exists()
+
+
+def test_prompt_cue_retries_and_notifications(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ, TMPDIR=str(tmp_path), TEMP=str(tmp_path), TMP=str(tmp_path),
+               SYMBIOSIS_BRAIN_TOOLS=str(root), SYMBIOSIS_BRAIN_PYTHON=sys.executable,
+               SYMBIOSIS_BRAIN_RULES_ENABLED='true', SYMBIOSIS_BRAIN_RULES_TEXT='',
+               SYMBIOSIS_BRAIN_VAULT=str(tmp_path / 'vault'), SYMBIOSIS_BRAIN_ROUTING_MODE='decompose')
+    def submit(prompt_id, prompt='yes', **extra):
+        return subprocess.run([_bash(), str(root / 'hooks/brain-save-trigger.sh'), 'prompt-check'],
+            input=json.dumps(dict(session_id=tmp_path.name, prompt_id=prompt_id, prompt=prompt, **extra)),
+            env=env, capture_output=True, text=True, encoding='utf-8', timeout=30, check=True).stdout
+
+    cue = 'Memory: brain_search, brain_read, brain_lint.'
+    assert submit('one').count(cue) == 1
+    assert cue not in submit('one')
+    assert submit('two').count(cue) == 1
+    env.pop('SYMBIOSIS_BRAIN_VAULT')
+    assert cue not in submit('three', '<task-notification>finished</task-notification>')
+    assert cue not in submit('notice', source='system')
+    assert cue not in submit('helper', agent_id='helper')
+    env['SYMBIOSIS_BRAIN_ROUTING_MODE'] = 'additive'
+    assert submit('four').count(cue) == 1
+    env['SYMBIOSIS_BRAIN_RULES_TEXT'] = 'Custom only'
+    assert cue not in submit('five')
 
 
 def test_hook_blocks_are_data_not_shell_and_preserve_multiline(monkeypatch):

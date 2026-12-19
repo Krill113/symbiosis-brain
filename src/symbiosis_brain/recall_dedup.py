@@ -44,6 +44,19 @@ def _seen_path(session_id: str, base_dir: Path, prefix: str = "brain-recall-seen
     return Path(base_dir) / f"{prefix}{_safe_session(session_id)}.json"
 
 
+def first_prompt_delivery(session_id: str, prompt_id: str | None, prompt: str, *,
+                          directory: Path | None = None, prefix: str = 'brain-cue-seen-') -> bool:
+    """Dedup hook retries, never repeated user text alone. Persist only an opaque key."""
+    if not session_id or not isinstance(prompt_id, str) or not prompt_id:
+        return True
+    token = hashlib.sha256(f'{prompt_id}\0{prompt}'.encode('utf-8', 'surrogatepass')).hexdigest()
+    seen = SeenStore(session_id, ttl_seconds=_ORPHAN_GRACE_SECONDS, base_dir=directory, prefix=prefix)
+    if seen.is_seen(token):
+        return False
+    seen.record([token])
+    return True
+
+
 class SeenStore:
     """File-backed, TTL-pruned set of recall paths already shown this session.
 

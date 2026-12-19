@@ -206,6 +206,11 @@ PreCompact, PostCompact, Stop and SessionEnd. Keep the per-event `--event` argum
 outer timeout and output budget: the event must be known before reading stdin
 so the internal deadline includes slow input/config/scope resolution.
 
+On a user request, `UserPromptSubmit` can include a one-line reminder of the
+memory tools even when the prompt is too short for automatic search. It does
+not require a tool call. This is separate from the periodic work rules and
+`save_reminder_turns`. Recognized service notifications do not trigger it.
+
 Open Codex `/hooks`, inspect the definitions and grant native hook trust only
 after review. Restart Codex. Host trust/permission gates remain real user
 decisions; removing the adapter root allowlist does not bypass them.
@@ -283,7 +288,7 @@ enable it to compensate for an unverified manual setup.
 
 ## 9. Update, disable and remove deliberately
 
-From 0.7.8 use [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.7.9/docs/updating-brain.md). For the first update from 0.7.7 use the [one-time command](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md). The updater does not grant native hook trust or guess at unowned files. Recheck trust and skill discovery after the requested restart.
+From 0.7.8 use [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.7.10/docs/updating-brain.md). For the first update from 0.7.7 use the [one-time command](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md). The updater does not grant native hook trust or guess at unowned files. Recheck trust and skill discovery after the requested restart.
 
 To disable: use the native hook UI to disable the Brain hooks, then remove only
 the exact entries you added after comparing your backup. Do not restore an entire

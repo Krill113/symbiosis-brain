@@ -13,9 +13,14 @@ Restart Claude Code and run `/brain-init`. The first run introduces the vault an
 
 The setup adds a memory layer beside Claude Code's existing features. OpenCode and Codex have their own setup instructions; see [Get started](../README.md#get-started).
 
+The default prompt hook reminds the agent of the memory tools on user requests,
+not on each tool call. This is independent of the context thresholds. Custom
+rules text and disabled rules stay in effect. Recognized service notifications
+do not advance the rules counter.
+
 ## Upgrade or repair
 
-From 0.7.8, run [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.7.9/docs/updating-brain.md) or choose **Update Brain** in the Windows tray. [Updating from 0.7.7](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md) takes a different first command. Keep your global instructions; do not replace them to get an update through.
+From 0.7.8, run [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.7.10/docs/updating-brain.md) or choose **Update Brain** in the Windows tray. [Updating from 0.7.7](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md) takes a different first command. Keep your global instructions; do not replace them to get an update through.
 
 For a developer-managed editable install, update the checkout, reinstall with `uv tool install --editable . --force` and use the checkout's existing repair procedure. `symbiosis-brain setup claude-code --repair` is a repair command, not the release update path.
 

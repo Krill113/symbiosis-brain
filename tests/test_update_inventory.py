@@ -608,7 +608,7 @@ def test_verify_opencode_release_transition(tmp_path, case):
     from symbiosis_brain.update.inventory import Connection, Resource, bundled_manifest
 
     m = bundled_manifest()
-    assert (m.starting_version, m.target) == ('0.7.8', '0.7.9')
+    assert (m.starting_version, m.target) == ('0.7.9', '0.7.10')
     assert any(key.startswith('opencode/') and m.sources[key].old != m.sources[key].target
                for key in m.adapter_files['opencode'])
     paths = [tmp_path / 'command' / f'{name}.md' for name in ('brain-init', 'brain-save', 'brain-sync')]
@@ -618,7 +618,7 @@ def test_verify_opencode_release_transition(tmp_path, case):
                    resources=[Resource(path, path, 'owned') for path in paths],
                    opencode_repair=case == 'repair')
     if case == 'other-version':
-        m = replace(m, target='0.7.10')
+        m = replace(m, target='0.7.11')
     if case in {'entrypoint', 'missing-hash'}:
         key = 'opencode/server.ts' if case == 'entrypoint' else 'opencode/tui.tsx'
         changed = replace(m.sources[key], old=None if case == 'missing-hash' else '0' * 64)
@@ -633,9 +633,9 @@ def test_verify_opencode_release_transition(tmp_path, case):
 def test_helper_manifest_contract(tmp_path, packaged_helper):
     with zipfile.ZipFile(packaged_helper) as z:
         assert any(p.endswith('/jsonc-parser/LICENSE.md') for p in z.namelist())
-        m = json.loads(z.read('symbiosis_brain/data/update-v0.7.9.json'))
-    assert (m['starting_version'], m['target']) == ('0.7.8', '0.7.9')
-    assert m['old_wheel_sha256'] == '65b27bade94af3b35d42634507aafd0f92e999985826f4252a9c2f1b3b558660'
+        m = json.loads(z.read('symbiosis_brain/data/update-v0.7.10.json'))
+    assert (m['starting_version'], m['target']) == ('0.7.9', '0.7.10')
+    assert m['old_wheel_sha256'] == 'b552e840a04031fb28097fc378bb4b3d20d12c46ae1674e643c1ff6f22709bbe'
     assert m['sources']['skills/brain-autolearn/references/action-rule-recipe.md']['old']
     # This release keeps the directory registration and does not rewrite its receipt.
     for key in ('opencode/server.ts', 'opencode/tui.tsx'):

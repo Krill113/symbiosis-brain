@@ -263,65 +263,61 @@ def apply_model_override(model: str) -> None:
 
 
 def rebuild_vector_index(engine, storage, *, model: str, timings: dict | None = None) -> int:
-    """Swap the embedder and rebuild notes_vec inside the COPY. Returns the dim.
+    """Verify and publish a new vector generation on the disposable work copy."""
+    import numpy as np
 
-    notes_vec is declared FLOAT[384] (search.py:245-254), so a model of another
-    width needs the table dropped and recreated. The width is PROBED from the
-    model rather than taken on trust — that removes a CLI flag and a whole class
-    of "wrong dimension, silent garbage" mistakes.
-
-    `engine` must already exist: dropping a vec0 virtual table needs the
-    sqlite-vec extension loaded, and SearchEngine.__init__ is what loads it
-    (search.py:234-243).
-
-    `timings`, when given, is filled with three separately-measured phases
-    (each rounded to 0.1s) — CP-8b follow-up (owner decision, 2026-08-27), because a
-    single number wrapped around all three used to hide which one actually
-    cost the time:
-      - model_load_s: building the ONNX session and running the first embed
-        (the "dimension probe").
-      - lock_wait_s: time spent waiting to ACQUIRE _reindex_lock — up to
-        _REINDEX_LOCK_WAIT_S=180s (search.py:35) on a stale lock, and pure
-        contention, never actual index work.
-      - rebuild_s: engine.index_all() itself, once the lock is held. This is
-        the only phase the caller should compare against spec 7.4's 600s cap.
-    """
     from symbiosis_brain import search as sb_search
 
-    if not engine._vec_enabled:
-        raise EvalError("sqlite-vec is not available — a model swap has nothing to index")
+    conn = storage._conn
+    sb_search._load_vector_extension(conn)
+
+    def snapshot():
+        return [tuple(row) for row in conn.execute("SELECT path, title, content FROM notes ORDER BY path")]
 
     model_load_started = time.perf_counter()
     apply_model_override(model)
-    # search.py resolves each SearchEngine's model ONCE, at construction
-    # (embedder-switchable, І-32 follow-up) — `engine` was built before we
-    # knew which model this call swaps in, so index_all()/search_vector()
-    # below would otherwise keep embedding under whatever model `engine` was
-    # constructed with (and, worse, _embed_documents/_embed_query would swap
-    # apply_model_override's override right back via _set_active_model, since
-    # they resolve the model from `engine.model_name`, not from the module
-    # singleton). Telling `engine` about the swap directly is what keeps this
-    # single-instance override — rather than a second SearchEngine — correct.
-    engine.model_name = model
-    dim = len(sb_search._embed_one("dimension probe"))
+    probe = np.asarray(sb_search._embed_query("dimension probe", model), dtype=np.float32)
+    if probe.ndim != 1 or not probe.size or not np.isfinite(probe).all():
+        raise EvalError("Candidate query vector is empty, non-finite, or not one-dimensional")
+    dim = probe.size
     if timings is not None:
         timings["model_load_s"] = round(time.perf_counter() - model_load_started, 1)
-    if dim != 384:
-        storage._conn.execute("DROP TABLE IF EXISTS notes_vec")
-        storage._conn.commit()
-        storage._conn.execute(
-            "CREATE VIRTUAL TABLE notes_vec USING vec0("
-            f"path TEXT PRIMARY KEY, embedding FLOAT[{dim}])"
-        )
-        storage._conn.commit()
+
     lock_wait_started = time.perf_counter()
     with sb_search._reindex_lock(storage.db_path):
         if timings is not None:
             timings["lock_wait_s"] = round(time.perf_counter() - lock_wait_started, 1)
         rebuild_started = time.perf_counter()
-        engine.index_all()
+        with storage.read_snapshot():
+            previous = storage.get_schema_version("embedding_model")
+            notes = snapshot()
+        if notes:
+            texts = [f"{title}\n{content}" for _, title, content in notes]
+            try:
+                vectors = np.asarray(sb_search._embed_documents(texts, model), dtype=np.float32)
+            except ValueError as exc:
+                raise EvalError("Candidate document vectors have inconsistent widths") from exc
+            # The evaluator may intentionally compare normalization settings.
+            if vectors.shape != (len(notes), dim) or not np.isfinite(vectors).all():
+                raise EvalError("Candidate document vectors have the wrong count or width, or are non-finite")
+        else:
+            vectors = []
+        with storage.transaction("IMMEDIATE"):
+            if storage.get_schema_version("embedding_model") != previous or snapshot() != notes:
+                raise EvalError("The work copy changed while preparing candidate vectors")
+            sb_search.SearchEngine._recreate_vec_table(conn, dim)
+            conn.executemany("INSERT INTO notes_vec (path, embedding) VALUES (?, ?)", (
+                (path, vector.tobytes()) for (path, _, _), vector in zip(notes, vectors, strict=True)
+            ))
+            if {r[0] for r in conn.execute("SELECT path FROM notes_vec")} != {n[0] for n in notes}:
+                raise EvalError("Candidate vector paths do not match the work copy")
+            conn.execute("INSERT OR REPLACE INTO schema_version VALUES ('embedding_model', ?)", (model,))
         if timings is not None:
             timings["rebuild_s"] = round(time.perf_counter() - rebuild_started, 1)
+    engine.model_name = model
+    engine._vec_enabled = True
+    engine.vector_problem = None
+    engine._check_model_drift()
     return dim
 
 

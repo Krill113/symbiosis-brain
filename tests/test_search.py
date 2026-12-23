@@ -235,6 +235,7 @@ def test_delete_vec_removes_single_path(tmp_vault: Path, db_path: Path):
     # Manually insert two vec rows
     import numpy as np
     emb = np.zeros(384, dtype=np.float32).tobytes()
+    s.set_schema_version("embedding_model", se.model_name)
     s._conn.execute("INSERT INTO notes_vec (path, embedding) VALUES ('a.md', ?)", (emb,))
     s._conn.execute("INSERT INTO notes_vec (path, embedding) VALUES ('b.md', ?)", (emb,))
     s._conn.commit()
@@ -271,13 +272,15 @@ def test_is_index_dirty_detects_count_drift(tmp_vault: Path, db_path: Path):
     s.close()
 
 
-def test_search_engine_exposes_model_name(tmp_vault: Path, db_path: Path):
-    from symbiosis_brain.search import SearchEngine, _MODEL_NAME
-    assert _MODEL_NAME == "BAAI/bge-small-en-v1.5"
+def test_search_engine_exposes_model_name(db_path: Path, monkeypatch):
+    from symbiosis_brain import search
+
+    monkeypatch.setattr(search, "_MODEL_NAME", "fixture/other-process-model")
     s = Storage(db_path)
-    se = SearchEngine(s)
-    assert se._model_name == _MODEL_NAME
-    s.close()
+    try:
+        assert SearchEngine(s)._model_name == "intfloat/multilingual-e5-small-int8"
+    finally:
+        s.close()
 
 
 def test_get_embedder_creates_lockfile_during_init(tmp_path, monkeypatch):
@@ -379,6 +382,7 @@ class TestEmbedDocumentsAndQueryNormalize:
         if not engine._vec_enabled:
             pytest.skip("sqlite-vec unavailable")
 
+        storage.set_schema_version("embedding_model", engine.model_name)
         dim = 384  # the default model's table dimension
         vectors = {
             "a.md": [1.0] + [0.0] * (dim - 1),          # closest to query
@@ -451,54 +455,20 @@ class TestEmbeddingDimension:
         assert any("fixture/no-such-model" in r.message for r in caplog.records)
         storage.close()
 
-    def test_recreate_vec_table_redeclares_for_the_new_model(self, db_path: Path):
+    def test_recreate_vec_table_requires_callers_transaction(self, db_path: Path):
         storage = Storage(db_path)
         engine = SearchEngine(storage)
-        if not engine._vec_enabled:
-            pytest.skip("sqlite-vec unavailable")
-        storage._conn.execute(
-            "INSERT INTO notes_vec (path, embedding) VALUES (?, ?)",
-            ("a.md", np.zeros(384, dtype=np.float32).tobytes()),
-        )
-        storage._conn.commit()
-
-        engine.model_name = "sentence-transformers/paraphrase-multilingual-mpnet-base-v2"
-        engine._recreate_vec_table()
-
-        declared = storage._conn.execute(
-            "SELECT sql FROM sqlite_master WHERE name='notes_vec'").fetchone()[0]
-        assert "FLOAT[768]" in declared
-        assert storage._conn.execute("SELECT COUNT(*) FROM notes_vec").fetchone()[0] == 0
-        storage.close()
-
-    def test_recreate_vec_table_is_one_explicit_transaction(self, db_path: Path, monkeypatch):
-        """DROP + CREATE must be BEGIN IMMEDIATE ... COMMIT, never two
-        autocommits — a kill between them must never leave notes_vec absent."""
-        storage = Storage(db_path)
-        engine = SearchEngine(storage)
-        if not engine._vec_enabled:
-            pytest.skip("sqlite-vec unavailable")
-
-        # sqlite3.Connection.execute is a read-only slot — can't monkeypatch
-        # an instance attribute directly — so wrap the connection instead.
-        real_conn = storage._conn
-        calls: list[str] = []
-
-        class _ConnSpy:
-            def execute(self, sql, *a, **kw):
-                calls.append(sql.strip().split("\n")[0].strip())
-                return real_conn.execute(sql, *a, **kw)
-
-            def __getattr__(self, name):
-                return getattr(real_conn, name)
-
-        monkeypatch.setattr(storage, "_conn", _ConnSpy())
-        engine._recreate_vec_table()
-
-        assert calls[0] == "BEGIN IMMEDIATE"
-        assert calls[-1] == "COMMIT"
-        assert "DROP TABLE IF EXISTS notes_vec" in calls
-        storage.close()
+        try:
+            with pytest.raises(RuntimeError, match="requires a transaction"):
+                engine._recreate_vec_table(storage._conn, 768)
+            with pytest.raises(ValueError), storage.transaction("IMMEDIATE"):
+                engine._recreate_vec_table(storage._conn, 768)
+                raise ValueError("simulated publication failure")
+            declared = storage._conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name='notes_vec'").fetchone()[0]
+            assert "FLOAT[384]" in declared
+        finally:
+            storage.close()
 
 
 class TestModelSourceOfTruth:
@@ -613,7 +583,6 @@ class TestModelPrefixes:
         engine = SearchEngine(storage, model_name="intfloat/multilingual-e5-large")
         if not engine._vec_enabled:
             pytest.skip("sqlite-vec unavailable")
-        engine._recreate_vec_table()  # e5-large is dim 1024, table starts at 384
 
         received: list[str] = []
 
@@ -845,9 +814,8 @@ class TestCustomModelRegistry:
         """Boundary requirement: no env var, no code touching this model's
         registration — the default's dimension must be exactly what it always
         was. Real fastembed metadata lookup, no network (pure registry read)."""
-        from symbiosis_brain.search import _DEFAULT_EMBEDDING_DIM, _MODEL_NAME, _embedding_dim
-        assert _MODEL_NAME == "BAAI/bge-small-en-v1.5"
-        assert _embedding_dim(_MODEL_NAME) == _DEFAULT_EMBEDDING_DIM == 384
+        from symbiosis_brain.search import _DEFAULT_EMBEDDING_DIM, _DEFAULT_MODEL_NAME, _embedding_dim
+        assert _embedding_dim(_DEFAULT_MODEL_NAME) == _DEFAULT_EMBEDDING_DIM == 384
 
 
 # ================== CP-1: лексические режимы (I-17, I-18, I-19) ==================
@@ -1121,6 +1089,7 @@ def _seed_vec_corpus(db_path: Path, *, n_foreign: int, n_target: int) -> SearchE
         "половину и без неё бессмыслен (пакет объявляет sqlite-vec обязательной "
         "зависимостью, pyproject.toml:25)"
     )
+    storage.set_schema_version("embedding_model", engine.model_name)
     for i in range(n_foreign):
         path = f"beta/foreign-{i:03d}.md"
         storage.upsert_note(path=path, title=f"Foreign {i}", scope=_FOREIGN_SCOPE,
@@ -1529,7 +1498,6 @@ class TestModelDriftGuard:
         monkeypatch.setattr(sb_search, "_embed_query", _must_not_embed)
 
         storage.set_schema_version("embedding_model", "fixture/model-b")
-        engine._drift_checked_at -= 999
 
         assert engine.search_vector("любой запрос") == []
         assert engine._vec_enabled is False
@@ -1540,64 +1508,22 @@ class TestModelDriftGuard:
         storage.set_schema_version("embedding_model", "fixture/model-a")
         engine = SearchEngine(storage)
         engine._vec_enabled = True
-        engine._drift_checked_at -= 999
 
         engine._check_model_drift()
 
         assert engine._vec_enabled is True
         storage.close()
 
-    def test_an_explicitly_pinned_model_is_never_second_guessed(self, db_path: Path):
-        """tools/eval_search.py points a copied DB at a candidate model on
-        purpose, and server.py's migration constructs the new engine before it
-        writes the name. Neither is drift."""
+    def test_model_check_failure_stops_vector_lookup(self, db_path: Path, monkeypatch):
         storage = Storage(db_path)
-        storage.set_schema_version("embedding_model", "fixture/model-a")
-        engine = SearchEngine(storage, model_name="fixture/candidate")
-        engine._vec_enabled = True
-        engine._drift_checked_at -= 999
-
-        engine._check_model_drift()
-
-        assert engine._vec_enabled is True
-        storage.close()
-
-    def test_the_check_costs_one_read_per_interval(self, db_path: Path):
-        storage = Storage(db_path)
-        storage.set_schema_version("embedding_model", "fixture/model-a")
         engine = SearchEngine(storage)
-        engine._vec_enabled = True
-
-        reads = []
-        original = storage.get_schema_version
-
-        def counting(key):
-            reads.append(key)
-            return original(key)
-        storage.get_schema_version = counting
-
-        engine._drift_checked_at -= 999
-        engine._check_model_drift()
-        engine._check_model_drift()
-        engine._check_model_drift()
-
-        assert reads == ["embedding_model"]
-        storage.close()
-
-    def test_a_read_failure_does_not_disable_search(self, db_path: Path):
-        """Fail-open: a transient DB error must not cost the user their vector
-        half — the drift check is a guard, not a gate."""
-        storage = Storage(db_path)
-        storage.set_schema_version("embedding_model", "fixture/model-a")
-        engine = SearchEngine(storage)
-        engine._vec_enabled = True
 
         def boom(key):
             raise sqlite3.OperationalError("database is locked")
-        storage.get_schema_version = boom
-        engine._drift_checked_at -= 999
 
-        engine._check_model_drift()
-
-        assert engine._vec_enabled is True
-        storage.close()
+        monkeypatch.setattr(storage, "get_schema_version", boom)
+        try:
+            assert engine.search_vector("query") == []
+            assert engine._vec_enabled is False
+        finally:
+            storage.close()

@@ -23,25 +23,13 @@ from symbiosis_brain.temporal import TemporalManager
 
 logger = logging.getLogger("symbiosis-brain.search")
 
-_MODEL_NAME = "BAAI/bge-small-en-v1.5"
-"""The default model, used whenever a vault's DB has no
-schema_version.embedding_model row yet (fresh vault, or a legacy DB from
-before this row existed). Doubles as the module's *legacy* active-model
-selector: _get_embedder()/_embed()/_embed_one() read it fresh on every call,
-exactly as before this file learned to switch models. SearchEngine resolves
-each instance's own model from the DB (see _resolve_model_name) and threads
-that name explicitly through _embed_documents/_embed_query — but those DO
-mutate this global, via _set_active_model, as the bridge that keeps the
-legacy _get_embedder()/_embed() singleton pointed at whichever model the
-current call actually wants. So after a process's first real embed call this
-no longer reliably names *the default* — see _DEFAULT_MODEL_NAME below for
-that. tools/eval_search.py also mutates it directly (apply_model_override):
-a standalone CLI process, never imported by the server, so its process-wide
-model swap can never race a real server's per-vault resolution."""
-_DEFAULT_MODEL_NAME = _MODEL_NAME
-"""Frozen copy of the startup default, for messages that must name it even
-after _set_active_model has repointed the mutable _MODEL_NAME above at
-something else (see its docstring)."""
+LEGACY_BGE_MODEL = "BAAI/bge-small-en-v1.5"
+TRANSITION_DIRTY_KEY = "embedding_transition_dirty"
+_E5_SMALL_INT8_MODEL_NAME = "intfloat/multilingual-e5-small-int8"
+_DEFAULT_MODEL_NAME = _E5_SMALL_INT8_MODEL_NAME
+# Legacy singleton used by _get_embedder and the standalone search evaluator.
+_MODEL_NAME = _DEFAULT_MODEL_NAME
+_embed_model_lock = threading.Lock()
 _EMBED_BATCH_SIZE = 16
 """fastembed's silent default is batch_size=256. With 512-token padded
 documents that peaks the onnxruntime CPU arena at ~11 GB on a ~1300-note
@@ -52,13 +40,6 @@ _embedder = None
 _DEFAULT_EMBEDDING_DIM = 384
 """BAAI/bge-small-en-v1.5's vector width — the fallback _embedding_dim()
 returns only when fastembed has no metadata for a model name at all."""
-
-_E5_SMALL_INT8_MODEL_NAME = "intfloat/multilingual-e5-small-int8"
-"""Alias this model lives under in schema_version.embedding_model. Not the
-bare HF repo id (intfloat/multilingual-e5-small) on purpose: fastembed's
-registry has no entry for that repo at all (see _CUSTOM_MODELS below), and an
-alias that spells out both the origin and the quantization keeps a DB row
-self-explanatory without a code lookup."""
 
 _GRANITE_INT8 = 'ibm-granite/granite-embedding-97m-multilingual-r2-int8'
 _CUSTOM_MODELS: dict[str, dict] = {
@@ -198,26 +179,20 @@ def _l2_normalize(vec: np.ndarray) -> np.ndarray:
 
 
 def _resolve_model_name(storage: "Storage") -> str:
-    """The embedding model bound to this vault's index — schema_version.
-    embedding_model if the DB has it, else the default (З3).
+    """The active DB key, never the MCP startup request or embedder singleton."""
+    stored = storage.get_schema_version("embedding_model")
+    return stored if isinstance(stored, str) and stored else _DEFAULT_MODEL_NAME
 
-    Deliberately NOT the SYMBIOSIS_BRAIN_EMBED_MODEL env var: hook and CLI
-    subprocesses receive their environment from settings.json's env block, not
-    from the env the MCP registration launched
-    the server with, so a hook process reading the var directly could pick a
-    model the server has not (yet, or ever) migrated the index to — embedding
-    the query with a model the stored vectors were never built from, silently
-    degrading exactly the retrieval-quality signal this whole feature exists
-    to measure honestly. The var is a REQUEST, applied only by server.py at
-    startup (under _reindex_lock, alongside the migration it triggers); once
-    applied, it is written here, to the DB, where every process — server,
-    hooks, CLI — reads it from, in agreement.
-    """
-    try:
-        stored = storage.get_schema_version("embedding_model")
-    except Exception:
-        stored = None
-    return stored if isinstance(stored, str) and stored else _MODEL_NAME
+
+def select_embedding_model(stored: str | None, requested: str | None, *, rollback: bool) -> str:
+    if rollback and requested == LEGACY_BGE_MODEL:
+        return LEGACY_BGE_MODEL
+    legacy = LEGACY_BGE_MODEL.casefold()
+    if requested and requested.casefold() != legacy:
+        return requested
+    if stored and (stored.casefold() != legacy or rollback):
+        return stored
+    return _DEFAULT_MODEL_NAME
 
 
 def _embedding_dim(model_name: str) -> int:
@@ -262,16 +237,13 @@ def _embedding_dim(model_name: str) -> int:
 LOCK_DIR = Path(tempfile.gettempdir())
 _FASTEMBED_LOCK_TIMEOUT_S = 120
 
+_TRANSITION_LOCK_WAIT_S = 10.0
+
 _REINDEX_LOCK_WAIT_S = 180
 """How long we queue for the reindex lock before proceeding unguarded.
 Giving up costs duplicated work — exactly the pre-fix behaviour — never a
 hang."""
 
-_MODEL_DRIFT_RECHECK_S = 30.0
-"""How often a live SearchEngine re-checks that the index it queries still
-belongs to the model it embeds with (SearchEngine._check_model_drift). One
-indexed read of schema_version, so the interval exists to keep the query path
-tidy, not because the read is expensive."""
 
 _REINDEX_LOCK_STALE_S = 1800
 """When an unattended lock file is broken as abandoned. Orphaned locks are
@@ -435,7 +407,7 @@ def _get_embedder():
 
 
 @contextmanager
-def _reindex_lock(db_path):
+def _reindex_lock(db_path, *, transition: bool = False):
     """Cross-process single-flight for reindex work on one vault DB.
 
     Same O_CREAT|O_EXCL idiom as _get_embedder's model lock. Not reentrant —
@@ -445,6 +417,11 @@ def _reindex_lock(db_path):
     the work we queued up for. No PID-liveness probing: os.kill(pid, 0) on
     Windows calls TerminateProcess.
     """
+    if transition:
+        with _transition_single_flight(Path(db_path).resolve()) as acquired:
+            yield acquired
+        return
+
     tag = hashlib.sha256(str(db_path).encode()).hexdigest()[:12]
     lockfile = LOCK_DIR / f"sb-reindex-{tag}.lock"
     deadline = time.time() + _REINDEX_LOCK_WAIT_S
@@ -504,6 +481,38 @@ def _reindex_lock(db_path):
                 pass
 
 
+@contextmanager
+def _transition_single_flight(db_path: Path):
+    """Only coordinates compatible startups; the WAL fence excludes old connections."""
+    # Never unlink a locked file: waiters must always lock the same file.
+    try:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = (db_path.parent / f"{db_path.name}.embedding.lock").open("a+b")
+    except OSError:
+        logger.warning("Cannot open embedding transition lock", exc_info=True)
+        yield False
+        return
+    with lock as f:
+        deadline = time.monotonic() + _TRANSITION_LOCK_WAIT_S
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    acquired = False
+                    break
+                time.sleep(0.05)
+        yield acquired
+
+
 def _embed(texts: list[str]) -> list[list[float]]:
     """Legacy no-model-argument batch embed: loads/uses whichever model
     _MODEL_NAME currently names (see its docstring) and L2-normalises every
@@ -543,10 +552,11 @@ def _embed_documents(texts: list[str], model_name: str) -> list[list[float]]:
     the pre-switchable-embedder behaviour. Delegates to _embed (normalisation
     included) so a test/tool that monkeypatches _embed still sees every call
     this makes."""
-    _set_active_model(model_name)
     _, doc_prefix = _model_prefixes(model_name)
     prefixed = [f"{doc_prefix}{t}" for t in texts] if doc_prefix else texts
-    return _embed(prefixed)
+    with _embed_model_lock:
+        _set_active_model(model_name)
+        return _embed(prefixed)
 
 
 def _embed_query(text: str, model_name: str) -> list[float]:
@@ -555,30 +565,58 @@ def _embed_query(text: str, model_name: str) -> list[float]:
     never embeds a query and a document with the same text (they need
     different prefixes; that is why this is a separate function rather than
     _embed_documents([text], ...)[0])."""
-    _set_active_model(model_name)
     query_prefix, _ = _model_prefixes(model_name)
     prefixed = f"{query_prefix}{text}" if query_prefix else text
-    return _embed_one(prefixed)
+    with _embed_model_lock:
+        _set_active_model(model_name)
+        return _embed_one(prefixed)
 
 
-def _model_loadable(model_name: str) -> bool:
-    """Best-effort smoke test: can `model_name` actually be loaded and used
-    to embed something, right now? Used ONLY by server.py's model-change
-    migration, and ONLY before it touches anything durable — a bad model
-    name, a first-download network failure, or a full disk must be caught
-    here, while the OLD, working notes_vec is still intact, rather than
-    discovered by index_all() after _recreate_vec_table() has already
-    dropped it. False on any exception; the caller is expected to log and
-    abandon the migration, not propagate."""
+def _load_vector_extension(conn: sqlite3.Connection) -> None:
+    import sqlite_vec
+
+    conn.enable_load_extension(True)
     try:
-        _embed_documents(["symbiosis-brain embedding model smoke test"], model_name)
-        return True
-    except Exception:
-        logger.error(
-            "Embedding model %r failed to load — aborting the model-change "
-            "migration and keeping the existing index untouched.",
-            model_name, exc_info=True)
-        return False
+        sqlite_vec.load(conn)
+    finally:
+        conn.enable_load_extension(False)
+
+
+@contextmanager
+def invalidate_vectors_during_sync(storage: Storage):
+    """Make changed vectors durably missing, even if startup cannot re-embed."""
+    if "notes_vec" not in storage.list_tables():
+        yield
+        return
+    conn = storage._conn
+    _load_vector_extension(conn)
+    triggers = (
+        ("insert", "INSERT ON main.notes", "new.path"),
+        ("delete", "DELETE ON main.notes", "old.path"),
+        # For a rename, keep the old vector for move_vec, not any old destination row.
+        ("update", "UPDATE OF path, title, content ON main.notes "
+         "WHEN old.path IS NOT new.path OR old.title IS NOT new.title OR old.content IS NOT new.content", "new.path"),
+    )
+    installed = []
+    try:
+        for name, event, path in triggers:
+            name = f"startup_vec_{name}"
+            conn.execute(f"CREATE TEMP TRIGGER {name} AFTER {event} "
+                         f"BEGIN DELETE FROM notes_vec WHERE path={path}; END")
+            installed.append(name)
+        yield
+    finally:
+        for name in installed:
+            conn.execute(f"DROP TRIGGER temp.{name}")
+
+
+def _create_vector_table(conn: sqlite3.Connection, dim: int) -> None:
+    conn.execute(f"""
+        CREATE VIRTUAL TABLE IF NOT EXISTS notes_vec USING vec0(
+            path TEXT PRIMARY KEY,
+            embedding FLOAT[{dim}]
+        )
+    """)
 
 
 DEDUP_TOP_K = 5
@@ -755,171 +793,105 @@ def dedup_candidates(engine, storage, *, title: str, gist: str,
 
 class SearchEngine:
     def __init__(self, storage: Storage, *, model_name: str | None = None):
-        """`model_name`, when given, overrides DB resolution outright (used by
-        server.py's model-change migration, which must act on the requested
-        model before it has written that name to the DB, and by
-        tools/eval_search.py, which needs to point a work-copy DB at a
-        candidate model regardless of what its (copied-from-the-live-vault)
-        schema_version row says). Every other caller omits it and gets
-        _resolve_model_name's DB-else-default resolution (З3)."""
         self.storage = storage
-        # One definition of "this note is closed", shared with brain_read and
-        # brain_search rather than restated here: two rules for the same thing
-        # drift apart, and they drift apart quietly.
         self._temporal = TemporalManager(storage)
         self.model_name = model_name or _resolve_model_name(storage)
-        self._model_pinned = model_name is not None
-        self._drift_checked_at = time.monotonic()
+        self.vector_problem: str | None = None
         self._vec_enabled = self._try_load_vec()
+        self._check_model_drift()
 
     @property
     def _model_name(self) -> str:
         return self.model_name
 
-    def _check_model_drift(self) -> None:
-        """Stop querying an index that no longer belongs to our model.
+    def _disable_vectors(self, reason: str) -> None:
+        logger.warning("%s; using FTS only", reason)
+        self.vector_problem = reason
+        self._vec_enabled = False
 
-        We resolve the model once, at construction, and a server process can
-        live for hours. Meanwhile another process — a second editor window, or
-        a restart applying SYMBIOSIS_BRAIN_EMBED_MODEL — may migrate notes_vec
-        to a different model underneath us. Embedding a query with the old
-        model against the new vectors does not fail: it returns confident
-        nonsense, and the retrieval log records it as an ordinary result. That
-        is unrecoverable for a benchmark, so the vector half shuts down for
-        this process and the search degrades to FTS until it restarts.
-
-        Cheap enough to sit in the query path: one indexed read of
-        schema_version, at most every _MODEL_DRIFT_RECHECK_S. A pinned model
-        is exempt — eval_search.py aims a copied DB at a candidate on purpose,
-        and server.py's migration builds its engine before writing the name.
-        Fail-open on a read error: this is a guard, not a gate.
-        """
-        if self._model_pinned or not self._vec_enabled:
-            return
-        now = time.monotonic()
-        if now - self._drift_checked_at < _MODEL_DRIFT_RECHECK_S:
-            return
-        self._drift_checked_at = now
+    def _check_model_drift(self) -> bool:
+        if not self._vec_enabled:
+            return False
         try:
-            stored = self.storage.get_schema_version("embedding_model")
-        except Exception:
-            logger.debug("model drift check skipped", exc_info=True)
-            return
-        if isinstance(stored, str) and stored and stored != self.model_name:
-            logger.error(
-                "Vector index was migrated to %r while this process embeds "
-                "with %r; disabling vector search here (FTS only) until "
-                "restart, rather than scoring queries against foreign vectors.",
-                stored, self.model_name)
-            self._vec_enabled = False
+            with self.storage.read_snapshot():
+                if self.storage.get_schema_version(TRANSITION_DIRTY_KEY) is not None:
+                    self._disable_vectors("Vector changes from an interrupted transition need repair; restart this client")
+                    return False
+                stored = self.storage.get_schema_version("embedding_model")
+                if stored == self.model_name:
+                    return True
+                if stored is None and not self.storage._conn.execute(
+                    "SELECT 1 FROM notes_vec LIMIT 1"
+                ).fetchone():
+                    return True  # No vector identity needs to be inferred from an empty table.
+        except sqlite3.Error:
+            self._disable_vectors("Could not verify vector index identity; restart this client")
+            return False
+        self._disable_vectors("Vector index model changed or is unverified; restart this client")
+        return False
 
     def _try_load_vec(self) -> bool:
         try:
-            import sqlite_vec
-            self.storage._conn.enable_load_extension(True)
-            sqlite_vec.load(self.storage._conn)
-            self.storage._conn.enable_load_extension(False)
-            self._ensure_vec_table()
+            conn = self.storage._conn
+            _load_vector_extension(conn)
+            if "notes_vec" not in self.storage.list_tables():
+                _create_vector_table(conn, _embedding_dim(self.model_name))
             return True
         except Exception:
+            self.vector_problem = "Vector index unavailable"
             return False
 
-    def _ensure_vec_table(self):
-        """Create notes_vec, sized for self.model_name, if it doesn't exist
-        yet. Never touches an EXISTING table — including one at the wrong
-        dimension for self.model_name, which only happens mid-migration and
-        is exactly what _recreate_vec_table (below) is for."""
-        tables = self.storage.list_tables()
-        if "notes_vec" not in tables:
-            dim = _embedding_dim(self.model_name)
-            self.storage._conn.execute(f"""
-                CREATE VIRTUAL TABLE notes_vec USING vec0(
-                    path TEXT PRIMARY KEY,
-                    embedding FLOAT[{dim}]
-                )
-            """)
-            self.storage._conn.commit()
+    @staticmethod
+    def _recreate_vec_table(conn: sqlite3.Connection, dim: int) -> None:
+        """DDL belongs to the publisher's transaction, never commits on its own."""
+        if not conn.in_transaction:
+            raise RuntimeError("Vector table replacement requires a transaction")
+        conn.execute("DROP TABLE IF EXISTS notes_vec")
+        _create_vector_table(conn, dim)
 
-    def _recreate_vec_table(self) -> None:
-        """DROP + CREATE notes_vec for self.model_name's dimension, as ONE
-        explicit transaction (BEGIN IMMEDIATE ... COMMIT) — deliberately NOT
-        the two-autocommit DROP-then-CREATE idiom tools/eval_search.py uses
-        for the same job. That idiom is fine for a one-shot CLI tool; it is
-        not fine here: _run_server force-exits via os._exit(0) whenever the
-        parent Claude window dies (server.py), and a kill landing between two
-        autocommits would leave the vault with no notes_vec table at all.
-        Used ONLY when the embedding model is CHANGING — every other case is
-        covered by _ensure_vec_table's create-if-missing."""
-        dim = _embedding_dim(self.model_name)
-        self.storage._conn.execute("BEGIN IMMEDIATE")
-        try:
-            self.storage._conn.execute("DROP TABLE IF EXISTS notes_vec")
-            self.storage._conn.execute(f"""
-                CREATE VIRTUAL TABLE notes_vec USING vec0(
-                    path TEXT PRIMARY KEY,
-                    embedding FLOAT[{dim}]
-                )
-            """)
-            self.storage._conn.execute("COMMIT")
-        except Exception:
-            try:
-                self.storage._conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            raise
+    def _can_write_vectors(self) -> bool:
+        # Called under BEGIN IMMEDIATE, after any long-running embedding job.
+        if not self._check_model_drift():
+            return False
+        conn = self.storage._conn
+        # First write to an empty standalone index: bind only the vectors we write.
+        conn.execute("INSERT OR IGNORE INTO schema_version (key, version) VALUES ('embedding_model', ?)",
+                     (self.model_name,))
+        return True
 
-    def index_note(self, path: str, content: str):
-        if not self._vec_enabled:
-            return
+    def index_note(self, path: str, content: str) -> bool:
+        if not self._check_model_drift():
+            return False
         embedding = _embed_documents([content], self.model_name)[0]
-        # BEGIN IMMEDIATE serializes concurrent indexers on the same path.
-        # vec0 does not support INSERT OR REPLACE, so DELETE + INSERT is the
-        # only upsert pattern — wrapping it in an exclusive transaction prevents
-        # the UNIQUE-constraint race that arises when two processes index the
-        # same note simultaneously (e.g. parallel cold-starts on a fresh vault).
-        self.storage._conn.execute("BEGIN IMMEDIATE")
-        try:
-            self.storage._conn.execute("DELETE FROM notes_vec WHERE path=?", (path,))
-            self.storage._conn.execute(
+        conn = self.storage._conn
+        with self.storage.transaction("IMMEDIATE"):
+            if not self._can_write_vectors():
+                return False
+            conn.execute("DELETE FROM notes_vec WHERE path=?", (path,))
+            conn.execute(
                 "INSERT INTO notes_vec (path, embedding) VALUES (?, ?)",
-                (path, np.array(embedding, dtype=np.float32).tobytes()),
+                (path, np.asarray(embedding, dtype=np.float32).tobytes()),
             )
-            self.storage._conn.execute("COMMIT")
-        except Exception:
-            try:
-                self.storage._conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            raise
+        return True
 
-    def index_all(self):
-        """Full rebuild of notes_vec from notes. Callers must hold
-        _reindex_lock(storage.db_path)."""
-        if not self._vec_enabled:
-            return
+    def index_all(self) -> int:
+        """Full rebuild of notes_vec from notes. Callers hold _reindex_lock."""
+        if not self._check_model_drift():
+            return 0
         notes = self.storage.list_notes()
         if not notes:
-            return
+            return 0
         texts = [f"{n['title']}\n{n['content']}" for n in notes]
         embeddings = _embed_documents(texts, self.model_name)
-        # BEGIN IMMEDIATE serializes concurrent full rebuilds. Without this,
-        # two parallel cold-starts both see a dirty index and both run the
-        # DELETE + multi-INSERT loop, causing UNIQUE-constraint violations.
-        self.storage._conn.execute("BEGIN IMMEDIATE")
-        try:
-            self.storage._conn.execute("DELETE FROM notes_vec")
-            for note, emb in zip(notes, embeddings):
-                self.storage._conn.execute(
-                    "INSERT INTO notes_vec (path, embedding) VALUES (?, ?)",
-                    (note["path"], np.array(emb, dtype=np.float32).tobytes()),
-                )
-            self.storage._conn.execute("COMMIT")
-        except Exception:
-            try:
-                self.storage._conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            raise
+        rows = [(note["path"], np.asarray(emb, dtype=np.float32).tobytes())
+                for note, emb in zip(notes, embeddings, strict=True)]
+        conn = self.storage._conn
+        with self.storage.transaction("IMMEDIATE"):
+            if not self._can_write_vectors():
+                return 0
+            conn.execute("DELETE FROM notes_vec")
+            conn.executemany("INSERT INTO notes_vec (path, embedding) VALUES (?, ?)", rows)
+        return len(rows)
 
     def repair_index(self) -> dict:
         """Reconcile notes_vec with notes incrementally.
@@ -953,57 +925,39 @@ class SearchEngine:
                 # lock — re-checking the actual join lists (not just counts)
                 # here is what makes this a correct double-checked-lock gate.
                 return {"embedded": 0, "orphans_deleted": 0}
-            for path in orphans:
-                self.delete_vec(path)
+            deleted = sum(self.delete_vec(path) for path in orphans)
             embedded = 0
             for path in missing:
                 note = self.storage.get_note(path)
                 if note is None:
                     continue
-                self.index_note(path, f"{note['title']}\n{note['content']}")
-                embedded += 1
-            return {"embedded": embedded, "orphans_deleted": len(orphans)}
+                embedded += self.index_note(path, f"{note['title']}\n{note['content']}")
+            return {"embedded": embedded, "orphans_deleted": deleted}
 
-    def delete_vec(self, path: str) -> None:
-        """Remove the vector embedding for a single note path."""
+    def delete_vec(self, path: str) -> bool:
         if not self._vec_enabled:
-            return
-        self.storage._conn.execute("DELETE FROM notes_vec WHERE path=?", (path,))
-        self.storage._conn.commit()
+            return False
+        with self.storage.transaction("IMMEDIATE"):
+            if not self._check_model_drift():
+                return False
+            self.storage._conn.execute("DELETE FROM notes_vec WHERE path=?", (path,))
+        return True
 
     def move_vec(self, old_path: str, new_path: str) -> None:
-        """Re-key one vector row without touching the model.
-
-        The embedding is a function of the text and the text did not change,
-        so the stored blob is copied under the new path and the old row is
-        dropped. vec0 refuses `UPDATE` on its primary key (measured on
-        sqlite-vec 0.1.9: "UPDATEs on vec0 primary key values are not
-        allowed"), so copy + delete is the only shape. A stale row already
-        sitting at `new_path` (drift from an earlier rename) is cleared first
-        so the copy cannot hit UNIQUE. If `old_path` has no row, nothing is
-        copied and the next repair_index embeds the note — same as today.
-
-        BEGIN IMMEDIATE for the same reason index_note uses it: a concurrent
-        indexer must see either both halves or neither.
-        """
+        """Re-key a vector atomically; vec0 cannot UPDATE its primary key."""
         if not self._vec_enabled:
             return
-        self.storage._conn.execute("BEGIN IMMEDIATE")
-        try:
-            self.storage._conn.execute("DELETE FROM notes_vec WHERE path=?", (new_path,))
-            self.storage._conn.execute(
+        conn = self.storage._conn
+        with self.storage.transaction("IMMEDIATE"):
+            if not self._check_model_drift():
+                return
+            conn.execute("DELETE FROM notes_vec WHERE path=?", (new_path,))
+            conn.execute(
                 "INSERT INTO notes_vec (path, embedding)"
                 " SELECT ?, embedding FROM notes_vec WHERE path=?",
                 (new_path, old_path),
             )
-            self.storage._conn.execute("DELETE FROM notes_vec WHERE path=?", (old_path,))
-            self.storage._conn.execute("COMMIT")
-        except Exception:
-            try:
-                self.storage._conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            raise
+            conn.execute("DELETE FROM notes_vec WHERE path=?", (old_path,))
 
     def is_index_dirty(self) -> bool:
         """True if count(notes) != count(notes_vec). Cheap O(1) drift check."""
@@ -1106,18 +1060,36 @@ class SearchEngine:
         exhausted (`k >= count(notes_vec)`). Measured before this change: 25 %
         of scoped queries returned fewer notes than asked ([report 03, F21]).
         """
-        self._check_model_drift()
-        if not self._vec_enabled:
+        if not self._check_model_drift():
             return []
         captured = getattr(self, '_public_prompt_capture', None)
-        if captured is None:
-            q_blob = np.array(_embed_query(query, self.model_name), dtype=np.float32).tobytes()
-        else:
-            q_blob, model = captured
-            if self.storage.get_schema_version('embedding_model') != model:
-                return []
+        try:
+            if captured is None:
+                q_blob = np.asarray(_embed_query(query, self.model_name), dtype=np.float32).tobytes()
+            else:
+                q_blob, model = captured
+                if model != self.model_name:
+                    return []
+        except Exception:
+            logger.debug("Vector query embedding failed", exc_info=True)
+            self._disable_vectors("Embedding weights or query unavailable; check the model and restart")
+            return []
+        try:
+            with self.storage.read_snapshot():
+                if not self._check_model_drift():
+                    return []
+                if captured is not None and self.storage.get_schema_version('embedding_model') != model:
+                    return []
+                results = self._vector_matches(q_blob, scope, limit)
+        except sqlite3.Error:
+            logger.debug("Vector lookup failed", exc_info=True)
+            self._disable_vectors("Vector lookup unavailable; check the index and restart")
+            return []
         if (capture := getattr(self, '_prompt_query_capture', None)) is not None:
             capture.append((q_blob, self.model_name))
+        return results
+
+    def _vector_matches(self, q_blob: bytes, scope: str | None, limit: int) -> list[dict]:
         try:
             corpus = self.storage._conn.execute(
                 "SELECT COUNT(*) FROM notes_vec"

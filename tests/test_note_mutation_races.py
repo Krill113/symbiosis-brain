@@ -23,7 +23,16 @@ def revision(path):
 
 
 def embedding(texts, _model):
-    return [[float(v) for v in hashlib.sha256(text.encode()).digest()] * 12 for text in texts]
+    import struct
+
+    vectors = []
+    for text in texts:
+        vector = list(hashlib.sha256(text.encode()).digest()) * 12
+        norm = sum(v * v for v in vector) ** 0.5
+        # Match FastEmbed's float32 output so byte-exact assertions stay exact.
+        fmt = f"<{len(vector)}f"
+        vectors.append(list(struct.unpack(fmt, struct.pack(fmt, *(v / norm for v in vector)))))
+    return vectors
 
 
 @pytest.fixture

@@ -423,6 +423,58 @@ def test_rebuild_vector_index_redeclares_the_table_for_a_narrower_model(tmp_path
         storage.close()
 
 
+@pytest.mark.parametrize("bad_document", [False, True])
+def test_open_engine_switches_labelled_copy_atomically(tmp_path, monkeypatch, bad_document):
+    from symbiosis_brain import search
+    from symbiosis_brain.storage import Storage
+
+    original_model = "BAAI/bge-small-en-v1.5"
+    candidate = "fixture/explicit-candidate"
+    source = tmp_path / "source.db"
+    store = Storage(source)
+    store.set_schema_version("embedding_model", original_model)
+    store.upsert_note(path="fruit.md", title="Fruit", scope="global",
+                      note_type="wiki", content="Apples and pears", tags=[])
+    original_vector = [1.0] + [0.0] * 383
+    monkeypatch.setattr(search, "_embed", lambda texts: [original_vector for _ in texts])
+    search.SearchEngine(store).index_all()
+    before = bytes(store._conn.execute("SELECT embedding FROM notes_vec").fetchone()[0])
+    store.close()
+    work_db = tmp_path / "copy.db"
+    eval_search.snapshot_db(source, work_db)
+
+    vector = [0.0, 1.0] + [0.0] * 382  # same width, distinct model generation
+    monkeypatch.setattr(search, "_embed", lambda texts: [[1.0] if bad_document else vector for _ in texts])
+    monkeypatch.setattr(search, "_embed_one", lambda text: vector)
+    if bad_document:
+        with pytest.raises(eval_search.EvalError, match="vector"):
+            eval_search.open_engine(work_db, model=candidate)
+        reopened = Storage(work_db)
+        try:
+            assert reopened.get_schema_version("embedding_model") == original_model
+            assert search.SearchEngine(reopened)._vec_enabled
+            assert bytes(reopened._conn.execute("SELECT embedding FROM notes_vec").fetchone()[0]) == before
+        finally:
+            reopened.close()
+        return
+
+    engine, copied = eval_search.open_engine(work_db, model=candidate)
+    try:
+        assert copied.get_schema_version("embedding_model") == candidate
+        hit, = engine.search_vector("fruit")
+        assert hit["path"] == "fruit.md" and hit["_distance"] == pytest.approx(0.0)
+        assert bytes(copied._conn.execute("SELECT embedding FROM notes_vec").fetchone()[0]) != before
+    finally:
+        copied.close()
+    original = Storage(source)
+    try:
+        search.SearchEngine(original)
+        assert original.get_schema_version("embedding_model") == original_model
+        assert bytes(original._conn.execute("SELECT embedding FROM notes_vec").fetchone()[0]) == before
+    finally:
+        original.close()
+
+
 def test_peak_rss_is_a_positive_number_or_an_honest_none():
     """A benchmark that dies because it could not read a counter is worse than a
     benchmark with one blank cell — spec 7.5 asks for the number, not for a new

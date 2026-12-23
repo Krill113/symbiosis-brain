@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from contextlib import contextmanager
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -602,6 +603,50 @@ class Storage:
             (key, str(value) if not isinstance(value, int) else value),
         )
         self._conn.commit()
+
+    @contextmanager
+    def transaction(self, mode: str = ""):
+        self._conn.execute(f"BEGIN {mode}")
+        try:
+            yield
+            self._conn.commit()
+        finally:
+            if self._conn.in_transaction:
+                self._conn.rollback()
+
+    @contextmanager
+    def read_snapshot(self):
+        # A caller such as the OpenCode read-only adapter can own the snapshot.
+        if self._conn.in_transaction:
+            yield
+        else:
+            with self.transaction():
+                yield
+
+    @contextmanager
+    def exclusive_index_transition(self):
+        conn = self._conn
+        if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+            raise sqlite3.OperationalError("index transition requires WAL")
+        with self.index_transition_timeout():
+            try:
+                if conn.execute("PRAGMA locking_mode=EXCLUSIVE").fetchone()[0] != "exclusive":
+                    raise sqlite3.OperationalError("cannot set exclusive index locking mode")
+                with self.transaction("EXCLUSIVE"):
+                    yield
+            finally:
+                conn.execute("PRAGMA locking_mode=NORMAL").fetchone()
+                # In WAL, NORMAL only releases exclusive locking on next real DB access.
+                conn.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
+
+    @contextmanager
+    def index_transition_timeout(self):
+        timeout = self._conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        self._conn.execute("PRAGMA busy_timeout=350")
+        try:
+            yield
+        finally:
+            self._conn.execute(f"PRAGMA busy_timeout={timeout}")
 
     def close(self):
         self._conn.close()

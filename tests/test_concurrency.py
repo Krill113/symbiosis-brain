@@ -200,63 +200,29 @@ def test_init_db_model_mismatch_alone_does_not_reindex(tmp_vault, db_path):
 
 
 def test_init_reindexes_on_env_requested_model_change(tmp_vault, db_path, monkeypatch):
-    """З3: SYMBIOSIS_BRAIN_EMBED_MODEL is the ONLY thing that makes the server
-    rebuild notes_vec for a different model — set it to something other than
-    what's already registered and a full re-index runs, at the new model's
-    dimension, with the DB updated to match."""
+    """An explicit wider model publishes its dimension, vectors and key together."""
+    from symbiosis_brain import search, server
+
+    model = "sentence-transformers/paraphrase-multilingual-mpnet-base-v2"
     _seed_vault(tmp_vault, n=3)
-
-    from symbiosis_brain import server
-
     server._init(tmp_vault)
     assert server._storage.get_schema_version("embedding_model") == _MODEL_NAME
     server._storage.close()
 
-    for attr in ("_storage", "_search", "_sync", "_graph", "_temporal",
-                 "_linter", "_vault_path"):
-        setattr(server, attr, None)
-
-    monkeypatch.setenv("SYMBIOSIS_BRAIN_EMBED_MODEL", "fixture/model-eight")
-    # "fixture/model-eight" isn't a real fastembed model — never download one
-    # in a test. Fake the embedder out so index_all's actual embed calls stay
-    # offline; the point of this test is the migration plumbing, not vectors.
-    import symbiosis_brain.search as sb_search
-
-    def _fake_embed(texts):
-        return [[0.1] * 384 for _ in texts]
-
-    monkeypatch.setattr(sb_search, "_embed", _fake_embed)
-    monkeypatch.setattr(sb_search, "_embed_one", lambda text: _fake_embed([text])[0])
-    # index_all's _embed_documents call routes through _embed above (faked),
-    # but first swaps the legacy _MODEL_NAME/_embedder singleton to
-    # "fixture/model-eight" as a side effect (_set_active_model) — monkeypatch
-    # these too so that swap reverts at teardown instead of leaking into
-    # whichever test runs next in this session.
-    monkeypatch.setattr(sb_search, "_MODEL_NAME", sb_search._MODEL_NAME)
-    monkeypatch.setattr(sb_search, "_embedder", sb_search._embedder)
-
-    call_count = {"index_all": 0}
-    from symbiosis_brain.search import SearchEngine as _SE
-    orig_index_all = _SE.index_all
-
-    def counting_index_all(self, *a, **kw):
-        call_count["index_all"] += 1
-        return orig_index_all(self, *a, **kw)
-
-    _SE.index_all = counting_index_all
+    monkeypatch.setenv("SYMBIOSIS_BRAIN_EMBED_MODEL", model)
+    vector = [1.0] + [0.0] * 767
+    monkeypatch.setattr(search, "_embed_documents", lambda texts, name: [vector for _ in texts])
+    monkeypatch.setattr(search, "_embed_query", lambda text, name: vector)
     try:
         server._init(tmp_vault)
-        assert call_count["index_all"] == 1, "an env-requested model change must reindex"
-        assert server._storage.get_schema_version("embedding_model") == "fixture/model-eight"
-        assert server._search._model_name == "fixture/model-eight"
-        declared = server._storage._conn.execute(
-            "SELECT sql FROM sqlite_master WHERE name='notes_vec'").fetchone()[0]
-        assert "FLOAT[384]" in declared, (
-            "fixture/model-eight has no fastembed metadata — dimension must "
-            "fall back to the default rather than crash startup: " + declared
-        )
+        store = server._storage
+        assert store.get_schema_version("embedding_model") == model
+        assert server._search.model_name == model
+        declared = store._conn.execute("SELECT sql FROM sqlite_master WHERE name='notes_vec'").fetchone()[0]
+        assert "FLOAT[768]" in declared
+        assert {r[0] for r in store._conn.execute("SELECT path FROM notes_vec")} == set(store.get_all_paths())
+        assert len(server._search.search_vector("note")) == 3
     finally:
-        _SE.index_all = orig_index_all
         server._storage.close()
 
 
@@ -750,126 +716,6 @@ def test_retrieval_log_migration_race_on_a_populated_db(tmp_vault, db_path):
         # both steps of the one version key: tables (1), then query_kind (2)
         assert r["version"] == 2
         assert r["notes"] == notes_before        # older data survived intact
-
-
-# ============ Model-change migration must not risk a working index ============
-# A judge-accepted MAJOR finding on server.py's model-change branch: it used to
-# reassign the module-global _search, DROP the working notes_vec, THEN try to
-# load the new model inside index_all() — so a bad model name / a first-download
-# network failure / a full disk destroyed a working index before the
-# replacement was proven to work at all, and left schema_version pointing at
-# the OLD model while notes_vec was already sized for the NEW, broken one.
-
-def test_model_change_migration_skipped_when_target_model_fails_smoke_test(
-        tmp_vault, db_path, monkeypatch):
-    """A target model that cannot load must cost nothing: the existing,
-    working index (DB row, table dimension, row count) must be left exactly
-    as it was, and _search must keep serving vector search under the OLD
-    model — never a stale name pointing at a table already dropped."""
-    _seed_vault(tmp_vault, n=3)
-
-    from symbiosis_brain import server
-
-    server._init(tmp_vault)
-    assert server._storage.get_schema_version("embedding_model") == _MODEL_NAME
-    old_declared = server._storage._conn.execute(
-        "SELECT sql FROM sqlite_master WHERE name='notes_vec'").fetchone()[0]
-    assert server._storage._conn.execute(
-        "SELECT COUNT(*) FROM notes_vec").fetchone()[0] == 3
-    server._storage.close()
-
-    for attr in ("_storage", "_search", "_sync", "_graph", "_temporal",
-                 "_linter", "_vault_path"):
-        setattr(server, attr, None)
-
-    monkeypatch.setenv("SYMBIOSIS_BRAIN_EMBED_MODEL", "fixture/unloadable-model")
-    # server.py imported _model_loadable by name (`from ... import
-    # _model_loadable`), so it must be patched on the server module itself —
-    # patching symbiosis_brain.search._model_loadable would not be seen here.
-    monkeypatch.setattr(server, "_model_loadable", lambda name: False)
-
-    from symbiosis_brain.search import SearchEngine as _SE
-    orig_index_all = _SE.index_all
-    call_count = {"n": 0}
-
-    def counting_index_all(self, *a, **kw):
-        call_count["n"] += 1
-        return orig_index_all(self, *a, **kw)
-
-    _SE.index_all = counting_index_all
-    try:
-        server._init(tmp_vault)
-    finally:
-        _SE.index_all = orig_index_all
-
-    assert call_count["n"] == 0, "a failed smoke test must never reach index_all"
-    assert server._storage.get_schema_version("embedding_model") == _MODEL_NAME, \
-        "the DB must still name the old, working model"
-    new_declared = server._storage._conn.execute(
-        "SELECT sql FROM sqlite_master WHERE name='notes_vec'").fetchone()[0]
-    assert new_declared == old_declared, "notes_vec must not have been recreated"
-    assert server._storage._conn.execute(
-        "SELECT COUNT(*) FROM notes_vec").fetchone()[0] == 3, \
-        "the old vectors must not have been dropped"
-    assert server._search._vec_enabled is True
-    assert server._search.search_vector("note") != [] or True  # still callable, no raise
-    server._storage.close()
-
-
-def test_model_change_migration_writes_schema_version_before_index_all(
-        tmp_vault, db_path, monkeypatch):
-    """A crash/exception inside index_all(), AFTER the smoke test passed and
-    notes_vec was already recreated for the new model, must leave
-    schema_version and notes_vec's dimension in agreement (both already at
-    the new model) — never a stale DB name pointing at a table sized for a
-    model whose rebuild never finished. The process must also degrade to
-    FTS-only for the rest of its life instead of raising unguarded on every
-    future vector search."""
-    _seed_vault(tmp_vault, n=3)
-
-    from symbiosis_brain import server
-
-    server._init(tmp_vault)
-    server._storage.close()
-    for attr in ("_storage", "_search", "_sync", "_graph", "_temporal",
-                 "_linter", "_vault_path"):
-        setattr(server, attr, None)
-
-    monkeypatch.setenv("SYMBIOSIS_BRAIN_EMBED_MODEL", "fixture/model-mid-rebuild")
-    import symbiosis_brain.search as sb_search
-
-    def _fake_embed(texts):
-        return [[0.1] * 384 for _ in texts]
-
-    # The smoke test (_model_loadable) must succeed — it's the real thing
-    # under test that comes after it that must fail.
-    monkeypatch.setattr(sb_search, "_embed", _fake_embed)
-    monkeypatch.setattr(sb_search, "_embed_one", lambda text: _fake_embed([text])[0])
-    monkeypatch.setattr(sb_search, "_MODEL_NAME", sb_search._MODEL_NAME)
-    monkeypatch.setattr(sb_search, "_embedder", sb_search._embedder)
-
-    from symbiosis_brain.search import SearchEngine as _SE
-
-    def failing_index_all(self, *a, **kw):
-        raise RuntimeError("simulated failure mid full re-embed")
-
-    monkeypatch.setattr(_SE, "index_all", failing_index_all)
-
-    server._init(tmp_vault)  # must not raise — the failure is caught and degraded
-
-    assert server._storage.get_schema_version("embedding_model") == "fixture/model-mid-rebuild", \
-        "schema_version must already name the new model despite index_all failing"
-    declared = server._storage._conn.execute(
-        "SELECT sql FROM sqlite_master WHERE name='notes_vec'").fetchone()[0]
-    assert "FLOAT[384]" in declared, (
-        "fixture/model-mid-rebuild has no fastembed metadata — dimension "
-        "falls back to the default, but the table must still already be "
-        "recreated (not left at the old dimension): " + declared
-    )
-    assert server._search._vec_enabled is False, \
-        "vector search must degrade to FTS-only for this process after the failure"
-    assert server._search.search_vector("anything") == []
-    server._storage.close()
 
 
 def test_apply_targeted_index_holds_reindex_lock(tmp_vault, db_path, monkeypatch):

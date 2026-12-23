@@ -99,6 +99,18 @@ async def test_direct_section_selection(initialized_server, tmp_vault_with_taxon
     assert (await read(**args, position=cursor))[0].startswith('Error:')
 
 
+async def test_bom_outline_and_raw_preserve_bytes(initialized_server, tmp_vault_with_taxonomy):
+    raw = b'\xef\xbb\xbf---\r\ntitle: Read\r\ngist: Example\r\n---\r\n## Real\r\ntext\r\n```\r\n## Fake\r\n```\r\n'
+    seed(tmp_vault_with_taxonomy, raw)
+    outline = json.loads((await read(view='outline'))[0])
+    assert [(item['name'], item['heading_offset']) for item in outline['entries']] == [('Real', raw.index(b'## Real'))]
+    section = json.loads((await read(view='section', heading_offset=raw.index(b'## Real'), expected_revision=outline['revision']))[0])
+    assert section['text'].startswith('## Real\r\n')
+    original = json.loads((await read(view='raw'))[0])
+    assert original['text'].encode('utf-8') == raw
+    assert (tmp_vault_with_taxonomy / PATH).read_bytes() == raw
+
+
 async def test_legacy_read_and_bootstrap_pairing(initialized_server, tmp_vault_with_taxonomy):
     prefix = b'---\ntitle: Sample\ngist: Example\n---\n'
     seed(tmp_vault_with_taxonomy, prefix + b'Body')

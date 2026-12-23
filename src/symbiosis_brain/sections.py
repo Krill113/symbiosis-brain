@@ -190,7 +190,10 @@ class Heading:
 
 def frontmatter_span(raw: bytes) -> tuple[int, int, int] | None:
     """Return YAML start, YAML end and body start in the original bytes."""
-    stripped = raw.lstrip()
+    if raw.startswith(b'\xef\xbb\xbf'):
+        stripped = raw[3:] if _FRONTMATTER_LINE.match(raw[3:]) else raw
+    else:
+        stripped = raw.lstrip()
     opening = _FRONTMATTER_LINE.match(stripped)
     if opening is None:
         return None
@@ -199,6 +202,18 @@ def frontmatter_span(raw: bytes) -> tuple[int, int, int] | None:
     if closing is None:
         raise ValueError("unclosed frontmatter")
     return start, closing.start(), closing.end()
+
+
+def reject_nested_bom_header(raw: bytes) -> None:
+    """Refuse ambiguous legacy double headers instead of rewriting their data."""
+    try:
+        span = frontmatter_span(raw)
+    except ValueError:
+        return
+    if span:
+        body = raw[span[2]:].lstrip(b' \t\r\n')
+        if body.startswith(b'\xef\xbb\xbf') and _FRONTMATTER_LINE.match(body[3:]):
+            raise ValueError('ambiguous nested BOM frontmatter; manual recovery required')
 
 
 def _scan(raw: bytes, start: int):

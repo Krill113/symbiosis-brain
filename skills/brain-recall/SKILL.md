@@ -1,79 +1,39 @@
 ---
 name: brain-recall
 description: >
-  Search Symbiosis Brain for relevant context BEFORE acting. Trigger silently on these
-  signals: (a) before first Edit/Write in an unfamiliar file or scope; (b) before grep
-  across >3 files / a whole subtree; (c) when the user describes a bug or unexpected
-  behavior — recall similar fix history; (d) after any subagent error or contradicted
-  hypothesis — recall if this mistake is already documented; (e) before using an API
-  / library that hasn't appeared in this session yet. Don't ask "should I check?" —
-  just check. Report only when something relevant was found.
+  Use when the user refers to past work or a significant choice could depend on
+  past decisions, corrections or dependencies, including across projects. Also
+  before the first Edit/Write in a new file or scope, grep across >3 files or a
+  subtree, or first use of an API/library this session; on bugs or unexpected
+  behavior, subagent errors or contradicted hypotheses. Trigger silently.
 ---
 
-# Brain Recall — Task Context Search
+# Brain Recall — Apply past experience
 
-## Automatic action-trigger recall
+Use memory to decide what to do or check, not just what to mention.
 
-As of 2026-05-13, brain recall fires automatically before decision-class tool calls (Task, Edit, Write, MultiEdit, NotebookEdit, and whitelisted Bash commands like `git commit`, `pip install`, `docker push`). You will see a `[recall: N hits for "..."]` block in `<system-reminder>` injected by `hooks/brain-pre-action-trigger.sh`.
+## When to use
 
-This skill is still useful for:
-- Explicit recall when no tool call is imminent (pure exploration / discussion).
-- Searching by topic when the auto-hook query (derived from tool args) is too narrow.
-
-Runtime config: `~/.claude/symbiosis-brain-pre-action.json` (toggle matchers, edit Bash whitelist, etc.).
-Kill-switch: `SYMBIOSIS_BRAIN_PRE_ACTION_DISABLED=1`.
-
-Design: `decisions/2026-05-13-brain-recall-action-trigger-design.md` (in vault).
-
-## When to use — concrete triggers
-
-Trigger silently on **any** of these signals (no permission needed, no narration if nothing relevant):
-
-1. **Before first Edit/Write in a new file or scope.** Recall existing patterns + mistakes for that area before touching code.
-2. **Before grep across >3 files or a whole subtree.** Memory may already have the answer — saves the read chain.
-3. **When the user describes a bug, unexpected behavior, or "что-то не так".** Recall similar fix history before forming a hypothesis.
-4. **After a subagent error or a contradicted hypothesis.** Recall whether this exact mistake is already documented as `mistakes/*`.
-5. **Before using an API / library that hasn't appeared in this session.** Recall gotchas (`thirdparty-libs-fragile`, etc.).
-6. **When the user uses phrases like «как обсуждали», «как раньше», «помнишь».** This is an explicit memory pointer — surface 2-3 brain_search variations, not a single shallow lookup. See [[mistakes/session-start-dove-into-files-skipped-recall-and-delegation]].
-7. **Before brainstorming, debugging, or implementation that spans multiple projects.** Cross-project patterns live in `global` scope.
-
-If none of the above apply — don't recall. The hook auto-injects `[memory: …]` for substantive prompts; you only need explicit recall for the moments above.
+- Before a significant choice, including during discussion or when the task changes.
+- When the user points to earlier work («как обсуждали», «как раньше», «помнишь»).
+- Before cross-project brainstorming, debugging or implementation.
+- Before the first Edit/Write in a new file or scope, grep across >3 files or a whole subtree, or first use of an API/library this session: check for patterns and pitfalls.
+- On a bug or unexpected behavior, check similar fixes before forming a hypothesis. After a subagent error or a contradicted hypothesis, look for a documented mistake.
 
 ## Procedure
 
-### Step 1: Extract keywords
+1. **Identify the goal.** What should this action achieve or preserve? What depends on the part that will change?
+2. **Start with what you have.** Use the conversation and any `[memory: …]` or `[recall: …]` hints. A hint points to a source, not a verdict. If you know the relevant note, use `brain_read` directly. If the change affects a linked dependency, read that note. Give the specific action and success check, not just the link.
+3. **Search for gaps.** Use `brain_search` for the goal, keeping distinctive names. If a dependency could change the decision and the first results don't cover it, also search for the consequence: what relies on the detail about to change? Use the relevant project's `scope`, not necessarily the launch folder. In a shared folder, when the topic changes or resumes, match the goal to an existing card or handoff. Treat automatic hints as leads, not a scope switch. If the task is new or ambiguous, use `brain-init` Step 3 for the task. For shared experience, search across allowed projects. Check disputed decisions for later corrections. Narrow long lists; use `brain_context` only for unclear relationships across projects.
+4. **Check applicability.** Read the relevant passages (usually 2–3 notes or fewer, ~5K tokens). What made the earlier approach work or fail? Check later corrections and verify conditions that may have changed. Treat stale notes as unreliable; mention the caveat if used.
+5. **Apply the result.** Reuse the method if the conditions match, adapt it if they differ, or leave it out. Past approval is not permission now. If a missing fact changes the outcome and you cannot verify it, ask a focused question.
 
-From the user's request, identify:
-- Project name (if mentioned)
-- Technology or API names
-- Problem type (debugging, architecture, migration, etc.)
-
-### Step 2: Search memory
-
-Call `brain_search` with extracted keywords. If a project scope is known, pass it.
-
-### Step 3: Process results
-
-**If relevant results found:**
-- Call `brain_read` on the most relevant notes (up to 2-3 notes, budget ~5K tokens)
-- For complex cross-project topics: call `brain_context` with the key entity to see graph connections. Use L3 ONLY when clearly needed — not for simple questions.
-- If a loaded note has a staleness warning — treat it as unreliable. Mention the caveat if you use the information.
-
-**If nothing relevant found:**
-- Silently continue. Do NOT say "nothing found in memory" or "I checked memory and..."
-
-**If >10 results returned:**
-- Narrow the query with more specific keywords. Don't load everything.
+Stop looking when more information would not change the choice, action or check. Do not research routine details or report empty searches. Mention only what matters to the user.
 
 For `READ_TOO_LARGE`, use `view=outline` to choose relevant headings, then `view=section` to read only those sections. For more of a section, repeat `path`, `view`, and the original selector (`section` or `heading_offset` with `expected_revision`), passing `next_position` unchanged as `position`. An oversized result is not a missing note.
 
-### Step 4: Integrate into response
+Delegate routine, self-contained searches when useful. Ask a specific question and request only conclusions and sources.
 
-Weave relevant context naturally into your response or work approach.
-Brief summary only (1-2 lines if mentioned at all). Don't dump raw note contents.
+## Claude Code pre-action hints
 
-### Step 5: Delegate when appropriate
-
-If the search is routine and doesn't require the main conversation context,
-delegate to a subagent (haiku model) with a specific question.
-Only conclusions come back to the main context.
+`hooks/brain-pre-action-trigger.sh` derives queries from tool arguments, which may omit the goal. Configure matchers and Bash commands in `~/.claude/symbiosis-brain-pre-action.json`; disable with `SYMBIOSIS_BRAIN_PRE_ACTION_DISABLED=1`.

@@ -75,7 +75,7 @@ MCP tools, environment, and shell fallbacks.
 - If status is unavailable but there is a known resolved vault, that is not a
   vault mismatch: read `<resolved-vault>/MEMORY.md` if readable, do not run
   welcome or any write, do not execute the marker probe below, skip Steps 3-5,
-  and continue the session without MCP.
+  and continue the session without MCP. Report limited recall.
 - If status reports that the physical vault differs, stop Brain initialization
   and report the mismatch.
 - If the resolved path is unknown, report that fallback memory is unavailable,
@@ -97,24 +97,29 @@ If welcome-skill fails before writing the marker, the next session retries.
 
 ### Step 1: Verify MCP server
 
-**Native clients:** the status-unavailable branch from Step 0 reads only
-`<resolved-vault>/MEMORY.md` when that resolved path is known and readable. With
-no resolved path, report the unavailable fallback and continue the session
-without memory. Do not run welcome or writes; skip Steps 3-5.
+**Native clients:** follow Step 0 on failure. Read only `<resolved-vault>/MEMORY.md` if available; with no resolved path, report no memory.
 
 **Claude Code default:** keep the original fallback below.
 
 Call `brain_status`. If it returns an error:
 - Inform the user: "Symbiosis Brain MCP unavailable, falling back to MEMORY.md".
 - Read MEMORY.md for basic context.
-- Skip Steps 3-5 — those require MCP.
+- Skip Steps 2–5 — those require MCP.
 - Continue without MCP tools for this session.
 
 ### Step 2: Load critical facts (L0)
 
-Call `brain_read("CRITICAL_FACTS.md")`. ~120 tokens. Never skip.
+With MCP, always call `brain_read("CRITICAL_FACTS.md")`.
 
 ### Step 3: Detect & validate scope
+
+**One shared folder, different tasks.** Resolve the launch directory below. A normal project still follows its marker. For a shared workspace (unrelated activities), an unmarked folder without a clear project, or a task outside the launch project, use this checklist instead of registering or repairing the root. Repeat when the goal changes or resumes, not on every message.
+
+1. **No topic yet?** Keep shared context only; go to Step 6. Don't ask the user to organize memory.
+2. **Find before creating.** Use `brain_search(query=<goal and distinctive names>, mode="gist")` across permitted topics. Check likely cards and handoffs, including aliases. Before creating, check `reference/scope-taxonomy.md` for another name. Its `Whitelist` lists registered topics, not access rights. A missing row is normal for new work; register it during onboarding without asking for a technical approval. Respect actual client permissions and user limits, including requests not to save. If two matches would lead to different work, ask one plain question. A failed lookup isn't a new topic.
+3. **Match?** Read `brain_read(path="<scope>/<scope>.md")` as in Step 4. Use that scope and its own umbrella, not the last chat's. A new task for the same goal stays there. Example: “compare shipping for those headphones” belongs to the existing shopping plan, not a new `shipping` project.
+4. **No match?** Answer a one-off question without registering anything. For work to resume (a plan, recurring activity or files to maintain), pick a short kebab-case name based on the goal. Check `brain_list(scope=<scope>, strict=true)` for that exact name. On collision verify the card; reuse a match or pick and check a different name. Stop on errors. For example, use `trip-planning` for an ongoing itinerary, not one scope per booking.
+5. **Place the work.** Starting chats in one folder does not mean all files must sit at its root. For new files, default to a permitted activity subfolder; check its marker for conflicts. Respect explicit file locations; don't move existing files. For a new scope call `brain-project-init` with the scope, known purpose and dedicated child path. Without a dedicated folder (including files explicitly kept at the root), call it memory-only (omit `project_path`). Both require a card and a `Whitelist` row. Continue at Step 4. Never rebind the shared root or switch other sessions.
 
 Use `brain-cli scope-resolve` to compute the canonical scope. Path to the tools repo
 comes from `$SYMBIOSIS_BRAIN_TOOLS` (exported by SessionStart hook).
@@ -158,17 +163,19 @@ If `source=marker_v1` AND `marker_status=draft`: scope is provisional. Read `<sc
 
 #### Step 3.1: Vault check when source=hook
 
-Call `brain_list(scope=<scope>)`.
-- If non-empty → vault recognises this scope. Continue to Step 4.
-- If empty → run skill `brain-project-init` (it will onboard the new scope, then return). After it returns, re-read CLAUDE.md marker via `brain-cli parse-marker` and use the freshly-written values.
+Call `brain_list(scope=<scope>, strict=true)` so global notes don't count as a project. On older servers check the returned scopes yourself. A failed lookup is not an empty result.
+- If present → confirm the card matches this activity before Step 4. For a name collision, choose another scope; don't repurpose an unrelated card.
+- If absent → run `brain-project-init` for the actual project. After onboarding a folder, re-read its CLAUDE.md marker via `brain-cli parse-marker`.
 
 ### Step 4: Load project context (L1)
 
-Call `brain_read("<scope>/<scope>.md (legacy fallback: projects/<scope>.md)")` directly — deterministic single-file read, no ranking. The project card is the single-source-of-truth for the scope (Roadmap, Current Status, Recent decisions, Active initiatives, Handoff sections). **Keep the loaded content in working memory for Steps 4.5 and 4.6 — do not re-read.**
+Read `<scope>/<scope>.md` directly with `brain_read` (legacy: `projects/<scope>.md`). Use the card as a starting point. Prioritize the requested topic or the latest handoff over old status sections. Reuse the result in Steps 4.5–4.6.
 
-If `brain_read` returns `Error: READ_TOO_LARGE`, the card is present, not missing. Do not run recovery or try a fallback path. Use `view=outline` to find relevant sections, then `view=section` by unique name or by `heading_offset` with `expected_revision` from the outline. If the outline is empty or unhelpful, or if needed context is in the preamble or frontmatter, read the same card with `view=raw` starting at its first bounded page. For each additional page you need, repeat the original `path`, `view`, and section selector (if any), and pass `next_position` unchanged as `position`. Skip umbrella lookup if its metadata was not read; do not re-read the full card.
+If `brain_read` returns `Error: READ_TOO_LARGE`, the card is present, not missing. Do not run recovery or try a fallback path. Use `view=outline` to find relevant sections, then `view=section` by unique name or by `heading_offset` with `expected_revision` from the outline. If the outline is empty or unhelpful, or if needed context is in the preamble or frontmatter, read the same card with `view=raw` starting at its first bounded page. For each additional page you need, repeat the original `path`, `view`, and section selector (if any), and pass `next_position` unchanged as `position`. Do not re-read the full card.
 
-Budget: typically 1-3K tokens. If the card is unusually large (>15K bytes / ~4K tokens) — note it and skip the umbrella search in Step 4.5 to stay within budget.
+The normal card response may omit relationship fields. When the marker names an umbrella or the task needs project relationships, use `brain_read(path="<scope>/<scope>.md", view="raw")` on the actual card path for missing metadata. Reuse an existing raw page or start with raw instead of reading twice when the need is known. Read only through the first closing frontmatter delimiter for `umbrella`, `role`, `dependencies` and `dependents`; never infer them from YAML examples in the body.
+
+Budget: 1–3K tokens. For cards >15K bytes (~4K tokens), skip the Step 4.5 search.
 
 ### Step 4.5: Umbrella-aware bootstrap (only if umbrella ≠ null)
 
@@ -182,19 +189,17 @@ Total budget for this step: ~1.5K tokens. Mention dependents in the briefing if 
 
 ### Step 4.6: Surface latest handoff (if exists)
 
-Scan the project card **already loaded in Step 4** for the latest `## Handoff YYYY-MM-DD` section. **No additional read** — work with what's in working memory.
-
-- Date ≤ 14 days old → surface as **first item** in Step 6 briefing: `Handoff <date>: <next-step>` (plus WIP one-liner if non-empty).
-- Date > 14 days old → silent skip; treat as stale, the next `brain-save` self-scan will remind.
-- No section found → silent skip; same — next session's `brain-save` will trigger the contract.
-
-Format reference: [[wiki/handoff-pattern]] (4 bullets: shipped / WIP / parked / next-step).
+Only when resuming:
+1. “Continue” → start with the newest `## Handoff YYYY-MM-DD` (last 14 days), not Current Status. Named topic → find its handoff instead. Check the last update, including same-day corrections.
+2. Recover the goal, reason, decision and next step. For gaps use `brain-recall`: read the matching linked decision or example. Apply corrections over earlier plans. Verify stale leads. If the task remains unclear, ask.
 
 ### Step 5: Recovery scenarios
 
 **Native clients:** when a branch below says Edit, use the actual native
 file-edit capability. Do not issue a fake `Edit` tool call. Claude Code keeps the
 original Edit behavior below.
+
+Apply folder recovery only to a verified project directory. For a memory-only topic or a shared root used to reach another project, go to Step 6 without touching the root marker.
 
 The following pathological states are handled silently in priority order:
 
@@ -212,10 +217,11 @@ The following pathological states are handled silently in priority order:
 
 ### Step 6: Brief summary
 
-Output 2-3 lines:
-- Who the user is (CRITICAL_FACTS).
-- Which project we're in (resolved scope, umbrella if any).
-- Top 1-2 things from search results (don't dump everything).
+Confirm context briefly, without profile details or search logs:
+- Resuming → goal, current decision and next step in 1–2 lines.
+- No topic → name the loaded project only.
+- New task → name the context and answer directly. Skip unrelated history.
+- Required source failed → report what failed, what was verified and what remains unknown. Never imply full recall from fallback.
 
 After a successful Brain bootstrap and vault check, if the `brain_status` schema supports `bootstrap`, call it with `{"bootstrap": true}`. If it returns an `Update notice:` line, tell the user the version and official guide link in one short line. Do not infer a notice from ordinary status, an offline or stale result, or a guide that is not ready. Skip this optional check on older servers or on error. Do not install anything unless the user asks.
 

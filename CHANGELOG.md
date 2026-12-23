@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-23
+
+See the [0.8.0 update guide](https://github.com/Krill113/symbiosis-brain/blob/v0.8.0/docs/updating-brain.md) before upgrading from 0.7.10.
+
+- Brain's skills now follow the task when several activities share a folder. Agents can reuse an existing project, create a memory-only topic, and save separate handoffs without changing the workspace marker. Automatic hints still use the client's scope.
+- Recall and save now focus on when prior experience applies, why a choice was made and which corrections supersede earlier advice. Agents can optionally flag useful, outdated or inapplicable search results in the local journal.
+- On macOS, OpenCode setup offers a manual MCP and skills configuration without running Node or modifying the profile. This does not install automatic hints. Setup preserves the Python environment's interpreter path.
+- Project cards store roles and dependencies as metadata. `brain_write` and `brain_patch` accept `project_role`, `umbrella`, `dependencies` and `dependents`. The writer's `role` is unchanged. New nested note headers are rejected; existing cards are not migrated.
+- Markdown notes with a UTF-8 byte order mark now retain their frontmatter when read and edited.
+
 ## [0.7.10] — 2026-12-19
 
 - Claude Code, Codex and OpenCode now give the agent a short reminder of the available memory tools on user requests, independently of periodic work rules. This reminder does not trigger a search.

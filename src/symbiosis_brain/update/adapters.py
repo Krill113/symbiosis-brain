@@ -170,7 +170,7 @@ def verify_opencode(c: Connection, m: Manifest, *, allow_repair: bool = False) -
     if (m.starting_version, m.target) in {("0.7.5", "0.7.6"), ("0.7.6", "0.7.7")}:
         if c.opencode_repair and not allow_repair:
             raise ValueError(f"OpenCode still owns the previous registration: {c.source}")
-    elif (m.starting_version, m.target) in {("0.7.8", "0.7.9"), ("0.7.9", "0.7.10")}:
+    elif (m.starting_version, m.target) in {("0.7.8", "0.7.9"), ("0.7.9", "0.7.10"), ("0.7.10", "0.8.0")}:
         if c.opencode_repair:
             raise ValueError(f"OpenCode still owns the previous registration: {c.source}")
         # The installed receipt remains in place and pins these two files.

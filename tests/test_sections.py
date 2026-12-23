@@ -240,3 +240,13 @@ class TestReplaceAnchor:
         body = "line1\r\nline2\r\nline3\r\n"
         result = replace_anchor(body, "line1\nline2", "X")
         assert result == "X\r\nline3\r\n"
+
+
+def test_frontmatter_span_counts_bom_bytes_and_ignores_body_code():
+    from symbiosis_brain.sections import frontmatter_span, scan_headings
+    raw = b'\xef\xbb\xbf---\r\ntitle: "# fake"\r\n---\r\n# Real\r\n```\r\n# fake\r\n```\r\n'
+    span = frontmatter_span(raw)
+    assert span is not None
+    assert raw[span[2]:].startswith(b'# Real')
+    headings = scan_headings(raw, body_offset=span[2])
+    assert [(h.name, h.heading_offset) for h in headings] == [('Real', raw.index(b'# Real'))]

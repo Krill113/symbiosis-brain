@@ -186,7 +186,7 @@ jobs:
           old="$root/old/bin"
           export HOME="$root/home" USERPROFILE="$root/home" SYMBIOSIS_BRAIN_VAULT="$root/vault"
           mkdir -p "$HOME" "$root/vault"
-          "$old/python" -I -m pip --isolated install --disable-pip-version-check -q 'symbiosis-brain==0.7.9'
+          "$old/python" -I -m pip --isolated install --disable-pip-version-check -q 'symbiosis-brain==0.7.10'
           "$old/symbiosis-brain" setup claude-code --vault "$root/vault"
           .venv/bin/python -I tools/build_update_helper.py --out "$root"
           .venv/bin/python -I - "$root" <<'PY'

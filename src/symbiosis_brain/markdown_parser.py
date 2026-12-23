@@ -144,9 +144,18 @@ def _json_safe(v: Any) -> Any:
     return _as_iso(v)
 
 
+def load_frontmatter(content: str):
+    """Recognize a UTF-8 BOM only immediately before an opening delimiter."""
+    if content.startswith(chr(0xfeff)):
+        opening = re.match(r"^-{3,}[ \t]*\r?\n", content[1:])
+        if opening and re.search(r"(?m)^-{3,}[ \t]*\r?$", content[1 + opening.end():]):
+            content = content[1:]
+    return frontmatter.loads(content)
+
+
 def parse_note(content: str) -> dict[str, Any]:
     """Parse markdown with optional YAML frontmatter into structured dict."""
-    post = frontmatter.loads(content)
+    post = load_frontmatter(content)
     meta = dict(post.metadata)
     body = post.content
 

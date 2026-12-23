@@ -60,7 +60,17 @@ registry has no entry for that repo at all (see _CUSTOM_MODELS below), and an
 alias that spells out both the origin and the quantization keeps a DB row
 self-explanatory without a code lookup."""
 
+_GRANITE_INT8 = 'ibm-granite/granite-embedding-97m-multilingual-r2-int8'
 _CUSTOM_MODELS: dict[str, dict] = {
+    _GRANITE_INT8: {
+        'hf': 'ibm-granite/granite-embedding-97m-multilingual-r2',
+        'model_file': 'onnx/model_quint8_avx2.onnx',
+        'dim': 384,
+        'pooling': 'CLS',
+        'normalization': True,
+        'description': 'Granite multilingual R2, opt-in CPU trial, capped at 2048 tokens.',
+        'license': 'apache-2.0',
+    },
     _E5_SMALL_INT8_MODEL_NAME: {
         "hf": "intfloat/multilingual-e5-small",
         "model_file": "onnx/model_qint8_avx512_vnni.onnx",
@@ -407,7 +417,11 @@ def _get_embedder():
         if _embedder is None:
             _ensure_custom_model_registered(_MODEL_NAME)
             from fastembed import TextEmbedding
-            _embedder = TextEmbedding(model_name=_MODEL_NAME)
+            candidate = TextEmbedding(model_name=_MODEL_NAME)
+            if _MODEL_NAME == _GRANITE_INT8:
+                # Avoid a batch padded to the tokenizer's 32k maximum on desktop CPUs.
+                candidate.model.tokenizer.enable_truncation(max_length=2048)
+            _embedder = candidate
     finally:
         if acquired:
             try:
@@ -499,7 +513,8 @@ def _embed(texts: list[str]) -> list[list[float]]:
     calls, and it delegates here after applying its own model-aware prefix,
     which is what keeps that monkeypatch effective for both."""
     embedder = _get_embedder()
-    raw = embedder.embed(texts, batch_size=_EMBED_BATCH_SIZE)
+    batch_size = 1 if _MODEL_NAME == _GRANITE_INT8 else _EMBED_BATCH_SIZE
+    raw = embedder.embed(texts, batch_size=batch_size)
     return [_l2_normalize(np.asarray(e, dtype=np.float32)).tolist() for e in raw]
 
 
@@ -1276,6 +1291,7 @@ class SearchEngine:
                 log_ctx, query=query, scope=scope, mode=mode,
                 fts_mode=effective_fts_mode, hits=results,
                 latency_ms=latency_ms, vec_enabled=bool(self._vec_enabled),
+                model_id=self.model_name if self._vec_enabled else None,
             )
 
         return results

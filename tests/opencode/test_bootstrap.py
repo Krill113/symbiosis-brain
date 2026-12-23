@@ -262,6 +262,16 @@ def test_explicit_foreign_scope_is_rejected_but_missing_legacy_scope_is_allowed(
     assert "Path-local legacy content" in "\n".join(block.text for block in legacy)
 
 
+def test_bom_scope_is_checked_without_changing_content():
+    from symbiosis_brain.adapters.opencode.bootstrap import _valid_content
+    content = chr(0xfeff) + '---\ntitle: Note\nscope: foreign\n---\n# Content\n'
+    diagnostics = []
+    assert _valid_content(content, NOW, expected_scope='local', diagnostics=diagnostics) is None
+    assert diagnostics == ['bootstrap-note-scope-mismatch']
+    body, note = _valid_content(content, NOW, expected_scope='foreign')
+    assert body == '# Content' and note['scope'] == 'foreign'
+
+
 def test_handoff_falls_back_to_newest_applicable_candidate_and_skips_future_card_section(tmp_path, monkeypatch):
     from symbiosis_brain.adapters.opencode import bootstrap
 

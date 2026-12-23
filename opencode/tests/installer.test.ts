@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, writeFile, mkdir, copyFile, symlink, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, realpath, rm, writeFile, mkdir, copyFile, symlink, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -9,6 +9,108 @@ import { parseConfig } from '../install/config-edit.ts';
 import { planInstall, applyInstall, inspectInstall, removeOwned, recoverInstall, portableMcpCommand, installInputFromResources, reverseTarget } from '../install/cli.ts';
 import { acquireInstallLock, conditionalCommit, hashText } from '../install/ownership.ts';
 import type { InstallReceipt } from '../install/ownership.ts';
+import { renderCommands } from '../install/commands.ts';
+import { installedRecallVault } from '../src/recall-binding.ts';
+
+const profiles = JSON.parse(String(await readFile(new URL('../../tests/opencode/profile-vectors.json', import.meta.url)))).profiles;
+
+for (const vector of profiles) test(`manual ${vector.name} dependencies remain external across install, repair and uninstall`, async () => fixture(async (root) => {
+  root = await realpath(root);
+  const configDir = join(root, 'config'); const artifactDir = join(root, 'artifact');
+  await mkdir(configDir);
+  const input = await validInput(root, configDir, artifactDir);
+  const target = join(configDir, 'opencode.jsonc');
+  const original = JSON.parse(JSON.stringify(vector.config).replace(/"<(python|vault|skills)>"/g,
+    (_: string, key: 'python' | 'vault' | 'skills') => JSON.stringify({ python: input.pythonExe, vault: input.vault, skills: input.skillsDir }[key])));
+  const initial = `// preserve foreign comment\r\n${JSON.stringify(original, null, 2)}`;
+  await writeFile(target, initial);
+  await mkdir(join(configDir, 'command')); await mkdir(join(configDir, 'commands'));
+  const externalCommands = [['command', 'brain-init'], ['commands', 'brain-save']] as const;
+  for (const [dir, name] of externalCommands) await writeFile(join(configDir, dir, `${name}.md`), renderCommands()[name].replaceAll('\n', '\r\n'));
+  const first = await applyInstall(await planInstall(input));
+  const manual = { mcpOwned: first.operations.some(op => op.path?.[0] === 'mcp') };
+  assert.equal(manual.mcpOwned, false);
+  assert.deepEqual(first.externalBindings?.map(({ kind, path }) => [kind, path]), [
+    ['mcp', vector.mcpPath], ['skills', vector.skillsPath], ['command', []], ['command', []],
+  ]);
+  const countBrainEntries = (config: any) => Object.keys(config.mcp.servers?.brain ? config.mcp.servers : config.mcp).filter(k => /^(?:brain|symbiosis-brain)$/.test(k)).length;
+  const after = parseConfig(await readFile(target, 'utf8'));
+  assert.equal(countBrainEntries(after), 1);
+  assert.equal((after[vector.pluginPath[0]] as unknown[]).length, 2);
+  assert.equal((await planInstall(input)).operations.length, 0);
+  const repaired = await applyInstall(await planInstall({ ...input, artifactDir: resolve('opencode') }));
+  assert.deepEqual(repaired.externalBindings, first.externalBindings);
+  const previous = process.env.OPENCODE_CONFIG;
+  process.env.OPENCODE_CONFIG = target;
+  try { assert.equal(installedRecallVault(input), await realpath(input.vault)); }
+  finally { if (previous === undefined) delete process.env.OPENCODE_CONFIG; else process.env.OPENCODE_CONFIG = previous; }
+  assert.equal((await inspectInstall(configDir)).status, 'installed');
+  const edited = (await readFile(target, 'utf8')).replace('preserve foreign comment', 'preserve edited foreign comment');
+  await writeFile(target, edited);
+  assert.equal((await removeOwned(repaired, configDir)).status, 'removed');
+  assert.deepEqual(parseConfig(await readFile(target, 'utf8')), original);
+  assert.match(await readFile(target, 'utf8'), /preserve edited foreign comment/);
+  for (const [dir, name] of externalCommands) assert.deepEqual(await readFile(join(configDir, dir, `${name}.md`)), Buffer.from(renderCommands()[name].replaceAll('\n', '\r\n')));
+}));
+
+test('a known native profile gets native-owned entries and keeps unrelated settings on removal', async () => fixture(async (root) => {
+  const configDir = join(root, 'config'); await mkdir(configDir);
+  const input = await validInput(root, configDir, join(root, 'artifact'));
+  const target = join(configDir, 'opencode.jsonc');
+  const original = { mcp: {}, skills: ['other'], plugins: ['unrelated'] };
+  await writeFile(target, JSON.stringify(original));
+  await writeFile(join(configDir, 'tui.json'), '{"plugins":["other-tui"]}');
+  const first = await applyInstall(await planInstall(input));
+  assert.ok(first.operations.some(op => JSON.stringify(op.path) === '["mcp","servers","symbiosis-brain"]'));
+  assert.ok(first.operations.some(op => op.target === join(configDir, 'commands', 'brain-save.md')));
+  assert.deepEqual(first.externalBindings, []);
+  assert.equal((await planInstall(input)).operations.length, 0);
+  const receipt = await applyInstall(await planInstall({ ...input, artifactDir: (await validInput(root, configDir, join(root, 'next'))).artifactDir }));
+  assert.equal((await inspectInstall(configDir)).status, 'installed');
+  assert.equal((await removeOwned(receipt, configDir)).status, 'removed');
+  assert.deepEqual(parseConfig(await readFile(target, 'utf8')), original);
+  assert.deepEqual(parseConfig(await readFile(join(configDir, 'tui.json'), 'utf8')), { plugins: ['other-tui'] });
+}));
+
+test('apply and doctor recheck recorded external paths and command collisions', async () => fixture(async (root) => {
+  const configDir = join(root, 'config'); await mkdir(configDir);
+  const input = await validInput(root, configDir, join(root, 'artifact'));
+  const target = join(configDir, 'opencode.jsonc');
+  const config = { mcp: { servers: { brain: { type: 'local', command: input.mcpCommand, timeout: { startup: 5000 } } } }, skills: [input.skillsDir] };
+  await writeFile(target, JSON.stringify(config));
+  const plan = await planInstall(input);
+  await writeFile(target, JSON.stringify({ ...config, skills: ['other', input.skillsDir] }));
+  await assert.rejects(() => applyInstall(plan), /external.*(?:conflict|changed)/);
+  await assert.rejects(() => readFile(plan.journalPath), { code: 'ENOENT' });
+  await writeFile(target, JSON.stringify(config));
+  await applyInstall(await planInstall(input));
+  const installed = await readFile(target, 'utf8');
+  await writeFile(target, installed.replace('5000', '6000'));
+  assert.equal((await inspectInstall(configDir)).status, 'conflict');
+  await assert.rejects(() => planInstall(input), /external.*(?:conflict|changed)/);
+  await writeFile(target, installed);
+  await mkdir(join(configDir, 'command'), { recursive: true });
+  await writeFile(join(configDir, 'command', 'brain-save.md'), renderCommands()['brain-save']);
+  assert.equal((await inspectInstall(configDir)).status, 'conflict');
+  await assert.rejects(() => planInstall(input), /command.*conflict/);
+}));
+
+test('unsafe manual launch options and uncorroborated plugins cannot be acquired', async () => fixture(async (root) => {
+  const configDir = join(root, 'config'); await mkdir(configDir);
+  const input = await validInput(root, configDir, join(root, 'artifact'));
+  const target = join(configDir, 'opencode.jsonc');
+  const brain = { type: 'local', command: input.mcpCommand };
+  for (const override of [
+    { disabled: true }, { enabled: false }, { enabled: true, disabled: true }, { disabled: 'false' },
+    { cwd: root }, { environment: { Path: 'synthetic secret' } }, { environment: { PyThOnPaTh: 'synthetic secret' } },
+    { environment: { SYMBIOSIS_BRAIN_VAULT: input.vault.toUpperCase() } }, { command: [input.pythonExe.toUpperCase(), ...input.mcpCommand.slice(1)] },
+  ]) {
+    await writeFile(target, JSON.stringify({ mcp: { servers: { brain: { ...brain, ...override } } } }));
+    await assert.rejects(() => planInstall(input), error => error instanceof Error && /conflict/.test(error.message) && !error.message.includes('synthetic secret'));
+  }
+  await writeFile(target, JSON.stringify({ plugins: [{ package: 'foreign-plugin', options: { adapterId: 'symbiosis-brain-opencode-v1' } }] }));
+  await assert.rejects(() => planInstall(input), /plugin.*conflict/);
+}));
 import { createServerPlugin } from '../server.ts';
 
 async function validInput(root: string, configDir: string, artifactDir = join(process.cwd(), 'opencode')) {
@@ -32,7 +134,7 @@ test('installation preserves JSONC host settings and is idempotent', async () =>
   const configDir = join(root, 'config'); const artifactDir = join(root, 'artifact');
   await mkdir(configDir); await mkdir(artifactDir);
   const config = join(configDir, 'opencode.jsonc');
-  const initial = `{// keep comment\n"$schema":"https://opencode.ai/config.json", "plugin":["orca", ["other", {"enabled":true}]], "mcp":{"brain":{"type":"local","command":["brain"]}}, "model":"vendor/model", "permission":{"edit":"ask"}, "skills":{"paths":["C:/shared/skills"]}, "command":{"commands":{"description":"palette"}}}`;
+  const initial = `{// keep comment\n"$schema":"https://opencode.ai/config.json", "plugin":["orca", ["other", {"enabled":true}]], "mcp":{"other":{"type":"local","command":["other"]}}, "model":"vendor/model", "permission":{"edit":"ask"}, "skills":{"paths":["C:/shared/skills"]}, "command":{"commands":{"description":"palette"}}}`;
   await writeFile(config, initial);
   const tui = join(configDir, 'tui.json');
   const tuiInitial = `{// preserve TUI comment\n"plugin":["orca-tui", ["status", {"enabled":true}]]}`;
@@ -356,6 +458,30 @@ test('installer state directory reparse point is rejected before planning reads 
   assert.deepEqual(await readdir(redirected), []);
 }));
 
+for (const edited of [true, false]) test(`uninstall after plugin repair ${edited ? 'preserves later user JSONC edits' : 'restores exact clean JSONC'}`, async () => fixture(async (root) => {
+  const configDir = join(root, 'config'); await mkdir(configDir);
+  const target = join(configDir, 'opencode.jsonc');
+  const input = await validInput(root, configDir, join(root, 'first'));
+  const mcp = { brain: { type: 'local', command: input.mcpCommand } };
+  const skills = { paths: [input.skillsDir] };
+  const initial = `{\r\n  // Original comment\r\n  "model": "vendor/old",\r\n  "plugin": ["unrelated"],\r\n  "mcp": ${JSON.stringify(mcp)},\r\n  "skills": ${JSON.stringify(skills)}\r\n}\r\n`;
+  await writeFile(target, initial);
+  await applyInstall(await planInstall(input));
+  if (edited) {
+    const source = await readFile(target, 'utf8');
+    await writeFile(target, source.replace('// Original comment', '// User comment:  exact spacing').replace('"vendor/old",', '"vendor/new",\r\n  "foreign": { "keep": true },'));
+  }
+  const repair = await validInput(root, configDir, join(root, 'second'));
+  const receipt = await applyInstall(await planInstall(repair));
+  assert.equal((await removeOwned(receipt, configDir)).status, 'removed');
+  const restored = await readFile(target, 'utf8');
+  if (!edited) assert.equal(restored, initial);
+  else {
+    assert.ok(restored.includes('  // User comment:  exact spacing\r\n  "model": "vendor/new",\r\n  "foreign": { "keep": true },\r\n'));
+    assert.deepEqual(parseConfig(restored), { model: 'vendor/new', foreign: { keep: true }, plugin: ['unrelated'], mcp, skills });
+  }
+}));
+
 test('uninstall does not delete a newly created config after a user adds a comment', async () => fixture(async (root) => {
   const configDir = join(root, 'config'); const artifactDir = join(root, 'artifact');
   await mkdir(configDir); await mkdir(artifactDir);
@@ -475,7 +601,7 @@ test('uninstall removes only owned entries and leaves the vault and host setting
   const configDir = join(root, 'config'); const artifactDir = join(root, 'artifact');
   await mkdir(configDir); await mkdir(artifactDir);
   const config = join(configDir, 'opencode.json');
-  await writeFile(config, '{"plugin":["orca", /* preserve user plugin comment */ "other-plugin"],"model":"vendor/model","mcp":{"brain":{"command":["brain"]}}}');
+  await writeFile(config, '{"plugin":["orca", /* preserve user plugin comment */ "other-plugin"],"model":"vendor/model","mcp":{"other":{"command":["other"]}}}');
   const input = await validInput(root, configDir, artifactDir);
   await writeFile(join(input.vault, 'sentinel'), 'synthetic vault content');
   const receipt = await applyInstall(await planInstall(input));
@@ -488,7 +614,7 @@ test('uninstall removes only owned entries and leaves the vault and host setting
   const restored = parseConfig(await readFile(config, 'utf8'));
   assert.deepEqual(restored.plugin, ['other-plugin', 'orca']); assert.equal(restored.model, 'vendor/model');
   assert.match(await readFile(config, 'utf8'), /preserve user plugin comment/);
-  assert.deepEqual(restored.mcp, { brain: { command: ['brain'] } });
+  assert.deepEqual(restored.mcp, { other: { command: ['other'] } });
   assert.equal(await readFile(join(input.vault, 'sentinel'), 'utf8'), 'synthetic vault content');
 }));
 
@@ -529,7 +655,7 @@ async function runWriterCrashMatrix(root: string, crashMode: 'during' | 'after')
   const countRoot = join(root, 'count'); const countConfig = join(countRoot, 'config');
   await mkdir(countConfig, { recursive: true });
   await writeFile(join(countConfig, 'opencode.json'), JSON.stringify({
-    plugin: ['orca'], model: 'vendor/model', mcp: { brain: { type: 'local', command: ['brain'] } },
+    plugin: ['orca'], model: 'vendor/model', mcp: { other: { type: 'local', command: ['other'] } },
     skills: { paths: ['C:/shared/skills'] },
   }));
   await writeFile(join(countConfig, 'tui.json'), '{"plugin":["orca-tui"]}');
@@ -545,7 +671,7 @@ async function runWriterCrashMatrix(root: string, crashMode: 'during' | 'after')
     const runRoot = join(root, `${crashMode}-${index}`); const configDir = join(runRoot, 'config');
     await mkdir(configDir, { recursive: true });
     await writeFile(join(configDir, 'opencode.json'), JSON.stringify({
-      plugin: ['orca'], model: 'vendor/model', mcp: { brain: { type: 'local', command: ['brain'] } },
+      plugin: ['orca'], model: 'vendor/model', mcp: { other: { type: 'local', command: ['other'] } },
       skills: { paths: ['C:/shared/skills'] },
     }));
     await writeFile(join(configDir, 'tui.json'), '{"plugin":["orca-tui"]}');

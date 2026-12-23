@@ -1,0 +1,24 @@
+{
+  "profiles": [
+    {
+      "name": "legacy",
+      "config": {"mcp":{"timeout":{"type":"remote","url":"https://example.invalid"},"servers":{"type":"remote","url":"https://example.invalid"},"brain":{"type":"local","enabled":true,"command":["<python>","-c","from symbiosis_brain.install_cli import main; main()","serve","--vault","<vault>"]}},"skills":{"paths":["<skills>"]},"plugin":[["fixture-plugin",{"enabled":true}]]},
+      "mcpPath": ["mcp","brain"], "skillsPath": ["skills","paths",0], "pluginPath": ["plugin",0]
+    },
+    {
+      "name": "native",
+      "config": {"mcp":{"timeout":{"startup":3000},"servers":{"brain":{"type":"local","disabled":false,"command":["<python>","-c","from symbiosis_brain.install_cli import main; main()","serve","--vault","<vault>"],"timeout":{"startup":5000},"environment":{"FIXTURE_LABEL":"пример"},"pool":true,"codemode":false}}},"skills":["<skills>"],"plugins":[{"package":"fixture-plugin","options":{"enabled":true}}]},
+      "mcpPath": ["mcp","servers","brain"], "skillsPath": ["skills",0], "pluginPath": ["plugins",0]
+    }
+  ],
+  "canonical": [
+    {
+      "json": "{\"😀\":\"é\",\"\":{\"2\":0,\"10\":-9007199254740991,\"a\":[true,null,9007199254740991]},\"escape\":\"\\u0000\\n\\t\\\\\\\" \"}",
+      "utf8": "{\"escape\":\"\\u0000\\n\\t\\\\\\\" \",\"\":{\"10\":-9007199254740991,\"2\":0,\"a\":[true,null,9007199254740991]},\"😀\":\"é\"}",
+      "sha256": "f21b866b2046d6308d960ae4e28d1fd049a3c77b01f1c50297052898b42ba52a"
+    },
+    {"json":"\"C:\\\\synthetic\\\\навыки\"", "utf8":"\"C:\\\\synthetic\\\\навыки\"", "sha256":"8cbfb16cd5fc933680c27e74ca3516211ac24622edd16c18c9f060aec226512a"}
+  ],
+  "invalidCanonical": ["-0","1.0","1e0","1.00000000000000001","0.1","9007199254740992","\"\\ud800\"","{\"\\udc00\":1}","{\"a\":0,\"\\u0061\":1}"],
+  "command": {"utf8":"пример\r\n", "hex":"d0bfd180d0b8d0bcd0b5d1800d0a", "sha256":"1157a9ec5faa4442e12f2f98c856cfa58a6b5bff7339e47f0955c88f559b02f8"}
+}

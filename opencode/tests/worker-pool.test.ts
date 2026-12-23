@@ -65,6 +65,13 @@ for raw in sys.stdin:
   assert.equal(await authority(foreign), 'no-authority', 'layered tuple cannot redirect installed authority')
   await writeFile(target, JSON.stringify({ plugin: [tuple, tuple] }))
   assert.equal(await authority(), 'no-authority', 'duplicate matching tuples are ambiguous')
+  const native = { package: dirname(serverPath), options }
+  await writeFile(target, JSON.stringify({ plugins: ['unrelated', native] }))
+  assert.equal(await authority(), 'no-authority', 'legacy receipt does not corroborate a native declaration')
+  await writeReceipt({ kind: 'json', target, path: ['plugins', 1], ownershipId: 'symbiosis-brain-opencode-v1:server', afterValue: native })
+  assert.equal(await authority(), await realpath(vault), 'native plugin with independent receipt grants only its own vault')
+  await writeFile(target, JSON.stringify({ plugin: [tuple], plugins: [native] }))
+  assert.equal(await authority(), 'no-authority', 'dual declarations are ambiguous')
 })
 
 test('real worker spawn inherits the grant and kill switch only from the launch environment', { skip: !process.env.VIRTUAL_ENV }, async () => {

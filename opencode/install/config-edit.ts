@@ -1,4 +1,6 @@
-import { applyEdits, findNodeAtLocation, modify, parse, parseTree, printParseErrorCode, type ParseError } from 'jsonc-parser';
+import { applyEdits, createScanner, findNodeAtLocation, modify, parseTree, type ParseError } from 'jsonc-parser';
+import { parseConfig, profileView, record } from './profile.ts';
+export { parseConfig } from './profile.ts';
 
 export interface JsonChange {
   path: (string | number)[];
@@ -15,30 +17,26 @@ export class ConfigConflict extends Error {
   constructor(path: (string | number)[], reason: string) { super(`config-conflict:${path.join('.')}:${reason}`); this.path = path; this.reason = reason; }
 }
 
-export function parseConfig(text: string): Record<string, unknown> {
-  const errors: ParseError[] = [];
-  const value = parse(text, errors, { allowTrailingComma: true, disallowComments: false });
-  if (errors.length || !value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(`invalid-config:${errors.map((e) => printParseErrorCode(e.error)).join(',')}`);
-  }
-  return value as Record<string, unknown>;
-}
-
 function equal(a: unknown, b: unknown): boolean { return JSON.stringify(a) === JSON.stringify(b); }
+
+function arrayIdentity(item: unknown, key: string | number | undefined): unknown {
+  return Array.isArray(item) ? item[0] : key === 'plugins' ? record(item)?.package ?? item : item;
+}
 
 function resolvePath(root: unknown, path: (string | number)[], identity?: string): { parent: Record<string | number, unknown> | unknown[]; key: string | number; value: unknown } {
   let node: any = root;
   for (const part of path.slice(0, -1)) {
-    if (node === null || typeof node !== 'object' || !(part in node)) throw new ConfigConflict(path, 'missing-parent');
+    if (node === null || typeof node !== 'object' || !Object.hasOwn(node, part)) throw new ConfigConflict(path, 'missing-parent');
     node = node[part];
   }
   let key = path[path.length - 1]!;
   if (Array.isArray(node) && identity) {
-    const index = node.findIndex((item) => item === identity || (Array.isArray(item) && item[0] === identity));
-    if (index >= 0) key = index;
+    const matches = node.flatMap((item, index) => arrayIdentity(item, path.at(-2)) === identity ? [index] : []);
+    if (matches.length > 1) throw new ConfigConflict(path, 'array-identity-ambiguous');
+    if (matches.length === 1) key = matches[0]!;
     else if (typeof key === 'number' && key > node.length) key = node.length;
   }
-  return { parent: node, key, value: node?.[key] };
+  return { parent: node, key, value: node && Object.hasOwn(node, key) ? node[key] : undefined };
 }
 
 export function applyJsonChange(text: string, change: JsonChange, direction: 'forward' | 'reverse', strict = true): string {
@@ -62,45 +60,28 @@ function removeArrayElement(text: string, arrayPath: (string | number)[], index:
   const tree = parseTree(text, errors, { allowTrailingComma: true, disallowComments: false });
   if (!tree || errors.length) throw new Error('invalid-config-during-array-remove');
   const array = findNodeAtLocation(tree, arrayPath);
-  if (!array || array.type !== 'array' || !array.children || index < 0 || index >= array.children.length) throw new ConfigConflict(arrayPath, 'array-identity-missing');
-  const item = array.children[index]!;
-  let start = item.offset;
-  let end = item.offset + item.length;
-  if (array.children.length > 1 && index < array.children.length - 1) {
-    while (end < text.length && /\s/.test(text[end]!)) end++;
-    if (text[end] !== ',') throw new Error('invalid-array-separator');
-    end++;
-  } else if (array.children.length > 1) {
-    while (start > array.offset && /\s/.test(text[start - 1]!)) start--;
-    if (text[start - 1] !== ',') throw new Error('invalid-array-separator');
-    start--;
+  const item = array?.children?.[index];
+  if (array?.type !== 'array' || !item) throw new ConfigConflict(arrayPath, 'array-identity-missing');
+  const scanner = createScanner(text, true);
+  scanner.setPosition(item.offset + item.length);
+  const comma = () => { scanner.scan(); const offset = scanner.getTokenOffset(); return text[offset] === ',' ? offset : undefined; };
+  let separator = comma();
+  if (index > 0 && index === array.children!.length - 1) {
+    const previous = array.children![index - 1]!;
+    scanner.setPosition(previous.offset + previous.length);
+    separator = comma();
+    if (separator === undefined) throw new Error('invalid-array-separator');
   }
-  return applyEdits(text, [{ offset: start, length: end - start, content: '' }]);
+  return applyEdits(text, [{ offset: item.offset, length: item.length, content: '' },
+    ...(separator === undefined ? [] : [{ offset: separator, length: 1, content: '' }])]);
 }
 
 export function validateHostConfig(text: string): Record<string, unknown> {
   const config = parseConfig(text);
-  if (config.plugin !== undefined) {
-    const validPlugin = (entry: unknown) => typeof entry === 'string'
-      || (Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string'
-        && !!entry[1] && typeof entry[1] === 'object' && !Array.isArray(entry[1]));
-    if (!Array.isArray(config.plugin) || !config.plugin.every(validPlugin)) throw new Error('schema-invalid:plugin');
+  profileView(config);
+  for (const key of ['command', 'commands']) {
+    if (config[key] !== undefined && !record(config[key])) throw new Error('schema-invalid:command');
   }
-  if (config.mcp !== undefined) {
-    const validMcpEntry = (entry: unknown) => {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
-      const command = (entry as Record<string, unknown>).command;
-      return command === undefined || (Array.isArray(command) && command.every((part) => typeof part === 'string'));
-    };
-    if (!config.mcp || typeof config.mcp !== 'object' || Array.isArray(config.mcp)
-      || !Object.values(config.mcp).every(validMcpEntry)) throw new Error('schema-invalid:mcp');
-  }
-  if (config.skills !== undefined) {
-    if (!config.skills || typeof config.skills !== 'object' || Array.isArray(config.skills)) throw new Error('schema-invalid:skills');
-    const paths = (config.skills as Record<string, unknown>).paths;
-    if (paths !== undefined && (!Array.isArray(paths) || paths.some((path) => typeof path !== 'string'))) throw new Error('schema-invalid:skills');
-  }
-  if (config.command !== undefined && (!config.command || typeof config.command !== 'object' || Array.isArray(config.command))) throw new Error('schema-invalid:command');
   return config;
 }
 
@@ -128,7 +109,8 @@ function nodeAtChange(text: string, change: JsonChange) {
   if (identity) {
     const parent = findNodeAtLocation(root, change.path.slice(0, -1));
     if (parent?.type === 'array' && parent.children) {
-      return parent.children.find((node) => node.value === identity || (node.type === 'array' && node.children?.[0]?.value === identity));
+      const resolved = resolvePath(parseConfig(text), change.path, identity);
+      return parent.children[Number(resolved.key)];
     }
   }
   return findNodeAtLocation(root, change.path);

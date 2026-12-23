@@ -10,12 +10,13 @@ import type { BridgeResources, ContextRequest, ContextResult } from './src/proto
 import type { Capabilities } from './src/capabilities.ts'
 import { sessionDirectory, wireV2Hooks, type V2Context } from './src/server-v2.ts'
 import { detectActiveLegacyAdapter } from './install/legacy-discovery.ts'
+import { brainLaunch, brainServer, profileView } from './install/profile.ts'
 
 const MODULE_ID = 'symbiosis-brain-opencode-server'
 const MAX_SESSION_CONFIGS = 256
 
 type RuntimeOptions = PluginOptions & { python?: string; pythonExe?: string; vault?: string; tools?: string; packageDir?: string; mcpServer?: string; shell?: string }
-type ResolvedRuntime = { python?: string; vault?: string; tools?: string; shell: 'bash' | 'powershell' | null; mcpEnvironment: Record<string, string> }
+type ResolvedRuntime = { python?: string; vault?: string; tools?: string; shell: 'bash' | 'powershell' | null }
 
 function retainSessionValue<T>(map: Map<string, T>, sessionId: string, value: T): void {
   map.delete(sessionId)
@@ -90,28 +91,6 @@ function toolBelongsToMcp(tool: string, server: string): boolean {
   return normalizedTool.startsWith(`${normalizedServer}_`) || normalizedTool.startsWith(`mcp__${normalizedServer}__`)
 }
 
-function configuredBrainMcp(config: Record<string, unknown>, requestedName?: string): { environment: Record<string, string>; command: string[] } {
-  const servers = asRecord(config.mcp)
-  if (!servers) return { environment: {}, command: [] }
-  const matches = Object.entries(servers).filter(([name, value]) => {
-    if (requestedName) return name === requestedName
-    const server = asRecord(value)
-    const command = Array.isArray(server?.command) ? server.command : []
-    return /symbiosis[-_]brain/i.test(name) || command.some((part) => typeof part === 'string' && /symbiosis_brain\.server/i.test(part))
-  })
-  if (matches.length !== 1) return { environment: {}, command: [] }
-  const server = asRecord(matches[0]![1])
-  if (server?.enabled === false) return { environment: {}, command: [] }
-  const environment = asRecord(server?.environment)
-  return {
-    environment: Object.fromEntries(Object.entries(environment ?? {}).flatMap(([key, value]) => {
-      const resolved = interpolateEnvironment(value)
-      return resolved === undefined ? [] : [[key, resolved]]
-    })),
-    command: Array.isArray(server?.command) ? server.command.filter((part): part is string => typeof part === 'string') : [],
-  }
-}
-
 async function resolveRuntime(input: PluginInput, options: RuntimeOptions, cwd: string, diagnose: (code: string) => void): Promise<ResolvedRuntime> {
   let config: Record<string, unknown> = {}
   const explicitRuntime = !!(options.python || options.pythonExe) && !!options.vault
@@ -128,14 +107,20 @@ async function resolveRuntime(input: PluginInput, options: RuntimeOptions, cwd: 
     } catch { diagnose('runtime_config_unavailable') }
     finally { if (timer) clearTimeout(timer) }
   }
-  const mcp = configuredBrainMcp(config, typeof options.mcpServer === 'string' ? options.mcpServer : undefined)
-  const configuredPython = mcp.command[0] && /(?:^|[\\/])python(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(mcp.command[0]) ? mcp.command[0] : undefined
-  const python = interpolateEnvironment(options.python ?? options.pythonExe)
-    ?? process.env.SYMBIOSIS_BRAIN_OPENCODE_PYTHON ?? mcp.environment.SYMBIOSIS_BRAIN_OPENCODE_PYTHON ?? configuredPython
-  const vault = interpolateEnvironment(options.vault) ?? process.env.SYMBIOSIS_BRAIN_VAULT ?? mcp.environment.SYMBIOSIS_BRAIN_VAULT
-  const tools = interpolateEnvironment(options.tools ?? options.packageDir)
-    ?? process.env.SYMBIOSIS_BRAIN_TOOLS ?? mcp.environment.SYMBIOSIS_BRAIN_TOOLS
-  return { python, vault, tools, shell: knownShell(options.shell ?? config.shell), mcpEnvironment: mcp.environment }
+  const python = interpolateEnvironment(options.python ?? options.pythonExe) ?? process.env.SYMBIOSIS_BRAIN_OPENCODE_PYTHON
+  const vault = interpolateEnvironment(options.vault) ?? process.env.SYMBIOSIS_BRAIN_VAULT
+  const tools = interpolateEnvironment(options.tools ?? options.packageDir) ?? process.env.SYMBIOSIS_BRAIN_TOOLS
+  let fallback: ReturnType<typeof brainLaunch> | undefined
+  if (!python || !vault) {
+    try {
+      const server = brainServer(profileView(config), typeof options.mcpServer === 'string' ? options.mcpServer : undefined)
+      if (server) {
+        const binding = brainLaunch(server, { pythonExe: python, vault, packageDir: tools }, true)
+        if (/(?:^|[\\/])python(?:\d+(?:\.\d+)?)?(?:\.exe)?$/i.test(binding.pythonExe)) fallback = binding
+      }
+    } catch { diagnose('runtime_config_binding_conflict') }
+  }
+  return { python: python ?? fallback?.pythonExe, vault: vault ?? fallback?.vault, tools, shell: knownShell(options.shell ?? config.shell) }
 }
 
 const clock: CoordinatorClock = {
@@ -190,7 +175,7 @@ export function createServerPlugin(factories: {
   const createPool = factories.workerPool ?? createWorkerPool
   const createMatcher = factories.actionMatcher ?? createActionMatcher
   const pool = runtimeReady ? createPool({ pythonExe: python!, packageDir: tools ?? cwd, vault: vault!, cwd,
-    env: runtime.mcpEnvironment }) : unavailablePool()
+  }) : unavailablePool()
   let actionMatcher: ActionMatcher = unavailableMatcher()
   let actionMatcherPromise: Promise<ActionMatcher> | undefined
   let bridgeResourcesPromise: Promise<{ resources: BridgeResources; scope?: string } | undefined> | undefined

@@ -40,6 +40,36 @@ test('known legacy copy is backed up while unknown modified copy requires a deci
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('an active native plugin reference is reported even without a discovered legacy file', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sb-native-migration-'));
+  try {
+    await writeFile(join(root, 'opencode.jsonc'), '{"plugins":[{"package":"./brain-recall.ts","options":{}}]}');
+    const result = await inspectProjectLegacy(root, join(root, 'global-config'));
+    assert.deepEqual(result.paths, ['./brain-recall.ts']);
+    assert.equal(result.active, true);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('legacy scan distinguishes absent profiles from ambiguous existing profiles', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sb-ambiguous-profile-'));
+  try {
+    const global = join(root, 'global-config');
+    const target = join(root, 'opencode.jsonc');
+    const inspect = () => inspectProjectLegacy(root, global);
+    assert.equal((await inspect()).active, false);
+    for (const source of ['{"plugin": [', '{"plugin":[],"plugin":[]}', '{"mcp":{"brain":{},"servers":{"brain":{}}}}']) {
+      await writeFile(target, source);
+      const ambiguous = await inspect();
+      assert.equal(ambiguous.active, true);
+      assert.ok(ambiguous.paths.includes(target));
+    }
+    await writeFile(target, '{}');
+    assert.equal((await inspect()).active, false);
+    await writeFile(join(root, 'opencode.json'), '{}');
+    assert.equal((await inspect()).active, true);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test('installer journals a known legacy migration, stores backup outside discovery, and scopes doctor scan', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sb-migration-install-'));
   try {

@@ -40,7 +40,7 @@ await copyTree(join(root, 'install'), join(out, 'install'), (path) => path.endsW
 
 // Compile the standalone installer with the already-installed TypeScript API.
 // Its small ESM closure remains local files; relative TS specifiers become MJS.
-const installerFiles = ['main', 'cli', 'commands', 'config-edit', 'migration', 'ownership', 'legacy-discovery'];
+const installerFiles = ['main', 'cli', 'commands', 'config-edit', 'profile', 'migration', 'ownership', 'legacy-discovery'];
 for (const name of installerFiles) {
   const source = await readFile(join(root, 'install', `${name}.ts`), 'utf8');
   const js = typescript.transpileModule(source, {
@@ -67,7 +67,7 @@ async function collect(directory) {
 await collect(out);
 files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
 const sourceFiles = ['server.ts', 'tui.tsx', 'install/main.ts', 'install/cli.ts', 'install/commands.ts',
-  'install/config-edit.ts', 'install/migration.ts', 'install/ownership.ts', 'install/legacy-discovery.ts',
+  'install/config-edit.ts', 'install/profile.ts', 'install/migration.ts', 'install/ownership.ts', 'install/legacy-discovery.ts',
   'install/install_lock.py', 'package.json', 'package-lock.json', ...files
     .filter((item) => item.path.startsWith('src/'))
     .map((item) => item.path)];

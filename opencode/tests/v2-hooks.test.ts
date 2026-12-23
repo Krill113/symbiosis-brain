@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import plugin from '../server.ts'
+import plugin, { createServerPlugin } from '../server.ts'
+import { portableMcpCommand } from '../install/cli.ts'
 import { sessionDirectory, wireV2Hooks } from '../src/server-v2.ts'
 import { resolve } from 'node:path'
 import { normalizeAction } from '../src/normalize.ts'
@@ -51,6 +52,30 @@ test('v2 hooks adapt a prompt and append context without overriding existing sys
   assert.equal(event.input, input)
   await abort()
   assert.equal(disposed, true)
+})
+
+test('runtime fallback reads a nested local command, never evaluates its environment', async () => {
+  const python = resolve('synthetic', 'python.exe'), vault = resolve('synthetic', 'vault')
+  let captured: { pythonExe: string; vault: string; env?: unknown } | undefined
+  const create = createServerPlugin({ workerPool(settings) {
+    captured = settings
+    return { async request(request) { return { ...request, kind: 'result', status: 'degraded', scope: null, blocks: [], diagnostics: [] } }, async dispose() {} }
+  } })
+  const mcp = { type: 'local', command: portableMcpCommand(python, vault), environment: { FIXTURE_ONLY: 'not-for-worker' } }
+  const launch = async (value: object) => create({ directory: process.cwd(), client: {
+    config: { async get() { return { data: { mcp: { servers: { 'symbiosis-brain': value } } } } } },
+  } } as never, {} as never)
+  const hooks = await launch(mcp)
+  assert.equal(captured?.pythonExe, python)
+  assert.equal(captured?.vault, vault)
+  assert.equal(captured?.env, undefined)
+  await hooks.dispose?.()
+  for (const override of [{ disabled: true }, { environment: { PYTHONPATH: 'not-for-worker' } }]) {
+    captured = undefined
+    const blocked = await launch({ ...mcp, ...override })
+    assert.equal(captured, undefined)
+    await blocked.dispose?.()
+  }
 })
 
 const user = (id: string) => ({ id, role: 'user', content: [{ type: 'text', text: `Question ${id}` }] })

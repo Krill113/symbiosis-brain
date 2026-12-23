@@ -1,0 +1,95 @@
+name: macOS release candidate validation
+on:
+  push:
+    branches: [verify/v081-macos]
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      SYMBIOSIS_BRAIN_UPDATE_CHECK: 'off'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Build candidate and prepare synthetic host
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          sw_vers
+          root="$(mktemp -d "$RUNNER_TEMP/native.XXXXXXXX")"
+          root="$(cd "$root" && pwd -P)"
+          printf 'PROBE_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
+          uv python install 3.12
+          uv sync --frozen --python 3.12 --extra dev
+          uv build --wheel --out-dir "$root/wheels"
+          npm ci --prefix opencode --ignore-scripts
+          npm --prefix opencode run typecheck
+          node --experimental-strip-types --test opencode/tests/artifact.test.ts
+          mkdir -p "$root/host" "$root/home" "$root/temp" "$root/profile"
+          curl --fail --location --proto '=https' --proto-redir '=https' --output "$root/host/client.zip" https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-darwin-arm64.zip
+          printf '%s  %s\n' d9e33dc8611784f98bfdf290a43fa3cd08c6c3da81e241bea583fe09c728ce51 "$root/host/client.zip" | shasum -a 256 -c -
+          unzip -q "$root/host/client.zip" -d "$root/host"
+          test -x "$root/host/opencode"
+          uv venv --python 3.12 "$root/old"
+          uv pip install --python "$root/old/bin/python" 'symbiosis-brain==0.8.0'
+          uv venv --python 3.12 "$root/fresh"
+          uv pip install --python "$root/fresh/bin/python" "$root"/wheels/*.whl
+      - name: Check real E5 search and a stored, explicitly configured legacy BGE index
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PROBE_ROOT"
+          export HOME="$root/home" USERPROFILE="$root/home" TMPDIR="$root/temp"
+          export XDG_CONFIG_HOME="$root/profile" XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache" XDG_STATE_HOME="$root/state"
+          cat > "$root/check.py" <<'PY'
+          from pathlib import Path
+          import sys, platform
+          from symbiosis_brain import server
+          assert platform.machine() == 'arm64'
+          vault = Path(sys.argv[1])
+          vault.mkdir(exist_ok=True)
+          note = vault / 'sample.md'
+          if not note.exists():
+              note.write_text('---\ntitle: Orange trees\ntype: wiki\nscope: global\n---\nWater orange trees at sunrise.\n', encoding='utf-8')
+          server._init(vault)
+          assert server._search.model_name == server._storage.get_schema_version('embedding_model') == sys.argv[2]
+          assert server._search.search_vector('water orange trees', limit=3)
+          print('verified vector query:', server._search.model_name)
+          PY
+          e5=intfloat/multilingual-e5-small-int8
+          bge=BAAI/bge-small-en-v1.5
+          "$root/fresh/bin/python" -I "$root/check.py" "$root/empty vault" "$e5"
+          export SYMBIOSIS_BRAIN_EMBED_MODEL="$bge"
+          "$root/old/bin/python" -I "$root/check.py" "$root/проверка" "$bge"
+          "$root/fresh/bin/python" -I "$root/check.py" "$root/проверка" "$e5"
+          "$root/fresh/bin/python" -I "$root/check.py" "$root/проверка" "$e5"
+      - name: Verify the native profile and worker contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PROBE_ROOT"
+          export HOME="$root/home" USERPROFILE="$root/home" TMPDIR="$root/temp"
+          export SB_TEST_SANDBOX="$root" VIRTUAL_ENV="$PWD/.venv"
+          export XDG_CONFIG_HOME="$root/profile" XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache" XDG_STATE_HOME="$root/state"
+          node --experimental-strip-types --test opencode/tests/profile.test.ts opencode/tests/v2-hooks.test.ts opencode/tests/worker-pool.test.ts
+      - name: Compare ordinary model requests with the packaged plugin absent and present
+        if: ${{ !cancelled() && env.PROBE_ROOT != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PROBE_ROOT"
+          export HOME="$root/home" USERPROFILE="$root/home" TMPDIR="$root/temp"
+          export XDG_CONFIG_HOME="$root/profile" XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache" XDG_STATE_HOME="$root/state"
+          export HF_HUB_OFFLINE=1
+          "$root/fresh/bin/python" -I tools/repro/mac_probe.py "$root/host/opencode" "$root/probe"

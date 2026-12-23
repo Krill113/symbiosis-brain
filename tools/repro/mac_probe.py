@@ -57,7 +57,7 @@ def sandbox_policy(home, client, case, vault):
     writable = [case, vault, case.parent / "fastembed_cache"]
     return "\n".join([
         "(version 1)", "(allow default)", "(deny network-outbound)",
-        '(allow network-outbound (remote ip "127.0.0.1:*"))',
+        '(allow network-outbound (remote ip "localhost:*"))',
         rule("deny file-read*", "subpath", [home, "/Library/Application Support/opencode",
                                            "/Library/Managed Preferences", "/private/etc/opencode"]),
         rule("allow file-read*", "subpath", [*writable, sys.prefix, sys.base_prefix]),
@@ -70,9 +70,9 @@ def sandbox_policy(home, client, case, vault):
 def command(prefix, args, cwd, env, stage, timeout=90):
     with subprocess.Popen([*prefix, *map(str, args)], cwd=cwd, env=env,
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+                          stderr=subprocess.PIPE, start_new_session=True) as proc:
         try:
-            out, _ = proc.communicate(timeout=timeout)
+            out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"{stage}: timeout") from None
         finally:
@@ -81,7 +81,16 @@ def command(prefix, args, cwd, env, stage, timeout=90):
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        require(proc.returncode == 0, f"{stage}: exit {proc.returncode}")
+        if proc.returncode:
+            # Never log model requests, client configuration or environment.
+            detail = err.decode("utf-8", "replace")[-4096:]
+            matches = [label for label in ("sandbox-exec:", "Operation not permitted", "Permission denied",
+                       "No such file", "ModuleNotFoundError", "AssertionError", "Unknown option", "Invalid config",
+                       "ModelNotFound", "ProviderNotFound", "Connection refused", "TimeoutError", "SyntaxError")
+                       if label.lower() in detail.lower()]
+            if stage == "sandbox preflight" and "sandbox-exec:" in detail:
+                print("policy diagnostic:", detail.split("sandbox-exec:", 1)[1].splitlines()[0][:200])
+            raise RuntimeError(f"{stage}: exit {proc.returncode} ({', '.join(matches) or 'no classified stderr'})")
         return out
 
 
@@ -102,22 +111,22 @@ def validate(prefix, python, case, env, home, guard):
 import errno, os, socket, sys
 from pathlib import Path
 
-def blocked(op):
+def blocked(op, code):
     try:
         op()
     except OSError as e:
         if e.errno in (errno.EPERM, errno.EACCES):
             return
         raise
-    raise SystemExit(3)
+    raise SystemExit(code)
 
 host, port, bad_port, home, guard = sys.argv[1:]
 with socket.create_connection(('127.0.0.1', int(port)), timeout=2):
     pass
-blocked(lambda: socket.create_connection((host, int(bad_port)), timeout=2).close())
-blocked(lambda: os.close(os.open(home, os.O_RDONLY)))
+blocked(lambda: socket.create_connection((host, int(bad_port)), timeout=2).close(), 11)
+blocked(lambda: os.close(os.open(home, os.O_RDONLY)), 12)
 assert Path(guard).read_text() == 'guard'
-blocked(lambda: os.close(os.open(guard, os.O_RDWR)))
+blocked(lambda: os.close(os.open(guard, os.O_RDWR)), 13)
 Path('sandbox-ok').touch()
 print('sandbox-ok')
 """

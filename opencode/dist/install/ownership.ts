@@ -48,7 +48,17 @@ export type InstallLockRelease = (() => Promise<void>) & {
   holderPid: number;
 };
 
+export interface ExternalBinding {
+  kind: 'mcp' | 'skills' | 'command';
+  path: (string | number)[];
+  target: string;
+  sha256: string;
+}
+
 export interface InstallReceipt {
+  externalBindings?: ExternalBinding[];
+  // Logical interpreter remains in pythonExe; the symlink destination is proof, not a launcher.
+  runtimeIdentity?: { pythonRealpath: string; vault: string; vaultRealpath: string };
   schema: 1;
   transactionId: string;
   root: string;

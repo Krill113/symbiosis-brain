@@ -7,9 +7,10 @@ import { renderCommands } from './commands.mjs';
 import { applyJsonChange, changeFromCurrent, hasJsonChangeCommentDrift, isJsonChangeAtBefore, validateHostConfig } from './config-edit.mjs';
 import { defaultLegacyRoots, inspectProjectLegacy, planMigration } from './migration.mjs';
 import { acquireInstallLock, hashText, readOptional } from './ownership.mjs';
-const publicServerCode = 'from symbiosis_brain.install_cli import main; main()';
+import { ADAPTER_OWNER, PORTABLE_SERVER, bindingHash, brainLaunch, brainServer, configBindingHash, literalPath, modulePath, pluginEntry, profileView, record, sameLogicalPath } from './profile.mjs';
+import { isDeepStrictEqual } from 'node:util';
 export function portableMcpCommand(pythonExe, vault) {
-    return [pythonExe, '-c', publicServerCode, 'serve', '--vault', vault];
+    return [pythonExe, '-c', PORTABLE_SERVER, 'serve', '--vault', vault];
 }
 export function installInputFromResources(input, resources) {
     return { ...input, pythonExe: resources.pythonExe, packageDir: resources.packageDir, skillsDir: resources.skillsDir, mcpCommand: [...resources.mcpCommand] };
@@ -54,7 +55,7 @@ async function validateRuntimeResources(input) {
         if (!left)
             return false;
         const [actualPath, expectedPath] = await Promise.all([realpath(left), realpath(right)]);
-        return actualPath.toLocaleLowerCase() === expectedPath.toLocaleLowerCase();
+        return actualPath === expectedPath;
     };
     const mismatches = [!(await samePath(actual.python, input.pythonExe)) && 'python', !(await samePath(actual.package, input.packageDir)) && 'package',
         !(await samePath(actual.skills, input.skillsDir)) && 'skills', actual.entry !== true && 'entry'].filter(Boolean);
@@ -64,7 +65,6 @@ async function validateRuntimeResources(input) {
         tuiPath, tuiSha256: createHash('sha256').update(moduleContents[1]).digest('hex') };
 }
 const ownDir = '.symbiosis-brain-install';
-const ADAPTER_OWNER = 'symbiosis-brain-opencode-v1';
 const SERVER_OWNER = `${ADAPTER_OWNER}:server`;
 const TUI_OWNER = `${ADAPTER_OWNER}:tui`;
 const SKILLS_OWNER = `${ADAPTER_OWNER}:skills`;
@@ -93,6 +93,16 @@ async function validatePhysicalPath(path) {
         if (index < parts.length - 1 && !info.isDirectory())
             throw new Error(`installer-path-not-directory:${current}`);
     }
+}
+async function runtimeIdentity(pythonExe, vault) {
+    if (!literalPath(pythonExe) || !literalPath(vault))
+        throw new Error('runtime-path-conflict');
+    await validatePhysicalPath(dirname(pythonExe)); // The executable itself can be a venv symlink.
+    await validatePhysicalPath(vault);
+    const [pythonRealpath, physicalVault] = await Promise.all([realpath(pythonExe), realpath(vault)]);
+    if (!(await stat(pythonRealpath)).isFile() || !(await stat(physicalVault)).isDirectory())
+        throw new Error('runtime-path-conflict');
+    return { pythonRealpath, vault: resolve(vault), vaultRealpath: physicalVault };
 }
 function validateOperation(value) {
     if (!value || typeof value !== 'object')
@@ -143,11 +153,16 @@ function validateReceipt(value) {
         throw new Error('ownership-receipt-invalid');
     const operations = receipt.operations.map(validateOperation);
     validateOperationPaths(receipt.root, operations);
-    if (resolve(receipt.journal).toLocaleLowerCase() !== resolve(receipt.root, ownDir, 'journal.json').toLocaleLowerCase())
+    if (!sameLogicalPath(receipt.journal, resolve(receipt.root, ownDir, 'journal.json')))
         throw new Error('ownership-receipt-location-invalid');
     const targets = [...new Set(operations.map((operation) => resolve(operation.target)))].sort();
     if (JSON.stringify(targets) !== JSON.stringify([...receipt.targetManifest].map((target) => resolve(target)).sort()))
         throw new Error('ownership-target-manifest-invalid');
+    const { externalBindings, runtimeIdentity: identity } = receipt;
+    if ((externalBindings === undefined) !== (identity === undefined)
+        || (identity !== undefined && (!literalPath(identity.pythonRealpath) || !literalPath(identity.vault) || !literalPath(identity.vaultRealpath)))
+        || (externalBindings !== undefined && (!Array.isArray(externalBindings) || externalBindings.some(binding => !validExternalBinding(binding, receipt.root)))))
+        throw new Error('ownership-external-bindings-invalid');
     return { ...receipt, operations };
 }
 function validateOperationPaths(root, operations) {
@@ -174,7 +189,7 @@ async function validateReceiptFilesystem(receipt) {
 }
 function validateJournalLocation(journalPath, journal) {
     const expected = resolve(journal.root, ownDir, 'journal.json');
-    if (resolve(journalPath).toLocaleLowerCase() !== expected.toLocaleLowerCase()
+    if (!sameLogicalPath(journalPath, expected)
         || resolve(journal.root) !== journal.root)
         throw new Error('ownership-journal-location-invalid');
 }
@@ -323,20 +338,200 @@ async function saveLockedJournal(path, journal, release) {
     journal.updatedAt = new Date().toISOString();
     await release.write(path, `${JSON.stringify(journal, null, 2)}\n`);
 }
-async function addTargetFile(operations, target, content, backupRoot, ownedTargets) {
-    const before = await readOptional(target);
-    if (before === content)
-        return;
-    const expectedOwned = ownedTargets.get(resolve(target));
-    if (before !== null && expectedOwned === undefined)
-        throw new Error(`owned-command-conflict:${target}`);
-    if (expectedOwned !== undefined && before !== expectedOwned)
-        throw new Error(`owned-command-conflict:${target}`);
-    let backup;
-    if (before !== null) {
-        backup = join(backupRoot, `${randomUUID()}.bak`);
+async function readRegular(path) {
+    await validatePhysicalPath(path);
+    const info = await lstat(path).catch(error => { if (error.code !== 'ENOENT')
+        throw error; });
+    if (!info)
+        return null;
+    if (!info.isFile() || info.nlink !== 1 || parse(await realpath(path)).base !== parse(path).base)
+        throw new Error('profile-file-path-conflict');
+    return readFile(path);
+}
+const text = (bytes) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+async function readProfile(root) {
+    const files = await Promise.all(configNames.map(async (name) => {
+        const path = join(root, name);
+        const bytes = await readRegular(path);
+        return { path, text: bytes === null ? null : text(bytes) };
+    }));
+    const existing = files.filter(file => file.text !== null);
+    if (existing.length > 1)
+        throw new Error('profile-dual-file-conflict');
+    return existing[0] ?? files[0];
+}
+function validExternalBinding(value, root) {
+    const binding = record(value);
+    if (!binding || !literalPath(binding.target) || typeof binding.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(binding.sha256)
+        || !Array.isArray(binding.path))
+        return false;
+    const { path, target } = binding;
+    if (binding.kind === 'command')
+        return path.length === 0 && commandNames.some(name => ['command', 'commands'].some(dir => target === join(root, dir, `${name}.md`)));
+    if (!configNames.some(name => target === join(root, name)))
+        return false;
+    if (binding.kind === 'mcp')
+        return path[0] === 'mcp' && (path.length === 2 || (path.length === 3 && path[1] === 'servers'))
+            && ['brain', 'symbiosis-brain'].includes(path.at(-1));
+    return binding.kind === 'skills' && path[0] === 'skills' && (path.length === 2 || (path.length === 3 && path[1] === 'paths'))
+        && Number.isSafeInteger(path.at(-1)) && path.at(-1) >= 0;
+}
+async function matchingSkill(view, root, expected) {
+    const matches = [];
+    for (const skill of view.skills) {
+        const candidate = resolve(root, skill.value);
+        if (sameLogicalPath(skill.value, expected))
+            matches.push(skill);
+        else if (candidate.toLowerCase() === expected.toLowerCase()
+            || (literalPath(candidate) && await realpath(candidate).catch(() => undefined) === expected))
+            throw new Error('skills-path-alias-conflict');
     }
-    operations.push(opFile(target, before, content, backup));
+    if (matches.length > 1)
+        throw new Error('skills-duplicate-path-conflict');
+    return matches[0];
+}
+async function commandFiles(root, config) {
+    const names = commandNames;
+    for (const key of ['command', 'commands']) {
+        if (Object.keys(record(config[key]) ?? {}).some(name => names.includes(name.toLowerCase())))
+            throw new Error('profile-inline-command-conflict');
+    }
+    const found = new Map();
+    for (const dir of ['command', 'commands']) {
+        const directory = join(root, dir);
+        await validatePhysicalPath(directory);
+        const entries = await readdir(directory).catch(error => { if (error.code === 'ENOENT')
+            return null; throw error; });
+        if (!entries)
+            continue;
+        if (parse(await realpath(directory)).base !== dir)
+            throw new Error('profile-command-directory-alias-conflict');
+        for (const name of commandNames) {
+            const file = `${name}.md`;
+            const matching = entries.filter(entry => entry.toLowerCase() === file);
+            if (!matching.length)
+                continue;
+            if (matching.length !== 1 || matching[0] !== file || found.has(name))
+                throw new Error('profile-command-collision-conflict');
+            const target = join(directory, file);
+            const bytes = await readRegular(target);
+            if (!bytes)
+                throw new Error('profile-command-changed-conflict');
+            found.set(name, { target, bytes });
+        }
+    }
+    return found;
+}
+async function ownedPlugin(view, { target, root, module, owner, prior }) {
+    const previous = prior.filter(op => op.kind === 'json' && op.target === target && op.ownershipId === owner);
+    if (!previous.length && owner === SERVER_OWNER)
+        previous.push(...prior.filter(op => op.kind === 'json' && op.target === target
+            && isDeepStrictEqual(op.path, ['plugin']) && op.beforeValue === undefined && Array.isArray(op.afterValue) && op.afterValue.length === 1));
+    if (previous.length > 1)
+        throw new Error('plugin-ownership-conflict');
+    const proof = previous[0];
+    const historical = proof && proof.path?.length === 1;
+    const expected = proof && pluginEntry(historical ? proof.afterValue[0] : proof.afterValue, historical ? ['plugin', 0] : proof.path);
+    const contenders = [];
+    for (const entry of view.plugins) {
+        const path = modulePath(entry.spec, root);
+        const physical = path && literalPath(path) ? await realpath(path).catch(() => undefined) : undefined;
+        if (entry.options?.adapterId === ADAPTER_OWNER || entry.spec === module || entry.spec === expected?.spec
+            || [path, physical].some(value => value && [module, join(module, owner === SERVER_OWNER ? 'server.ts' : 'tui.tsx')].some(alias => value.toLowerCase() === alias.toLowerCase())))
+            contenders.push(entry);
+    }
+    const existing = contenders[0];
+    if (contenders.length > 1 || (expected && (!existing || existing.path[0] !== expected.path[0] || !isDeepStrictEqual(existing.value, expected.value)))
+        || (existing && !expected))
+        throw new Error('plugin-ownership-conflict');
+    return existing;
+}
+async function pluginEdits(config, context) {
+    const view = profileView(config);
+    const existing = await ownedPlugin(view, context);
+    const { module, owner } = context;
+    const key = String(existing?.path[0] ?? view.pluginKey);
+    const value = key === 'plugins' ? { package: module, options: context.options } : [module, context.options];
+    const edits = [...(context.removals ?? [])];
+    if (!Array.isArray(config[key]))
+        edits.push({ path: [key], value: [] });
+    const entries = Array.isArray(config[key]) ? config[key] : [];
+    edits.push({ path: existing?.path ?? [key, entries.length], value,
+        identity: existing?.spec ?? module, afterIdentity: module, ownershipId: owner });
+    return edits;
+}
+function configBinding(kind, target, path, source) {
+    try {
+        return { kind, target, path, sha256: configBindingHash(source, path) };
+    }
+    catch {
+        throw new Error(`external-binding-conflict:${kind}`);
+    }
+}
+function bindingListEqual(left, right) {
+    return left.length === right.length && left.every(binding => right.some(other => isDeepStrictEqual(binding, other)));
+}
+async function verifyIntegration(root, target, source, owned, expected, runtime, planned = []) {
+    const config = validateHostConfig(source);
+    const view = profileView(config);
+    const mcp = brainServer(view);
+    const skills = await matchingSkill(view, root, runtime.skillsDir);
+    const verified = [];
+    if (!mcp)
+        throw new Error('external-binding-conflict:mcp');
+    brainLaunch(mcp, runtime);
+    const server = await ownedPlugin(view, { target, root, module: resolve(runtime.artifactDir), owner: SERVER_OWNER, prior: owned });
+    if (!server?.options || server.spec !== resolve(runtime.artifactDir) || server.options.adapterId !== ADAPTER_OWNER || server.options.enabled !== true || server.options.mcpServer !== mcp.name
+        || !sameLogicalPath(server.options.python, runtime.pythonExe) || !sameLogicalPath(server.options.tools, runtime.packageDir)
+        || !sameLogicalPath(server.options.vault, runtime.vault))
+        throw new Error('plugin-runtime-binding-conflict');
+    if (!skills)
+        throw new Error('external-binding-conflict:skills');
+    await validatePhysicalPath(runtime.skillsDir);
+    if (!(await stat(runtime.skillsDir)).isDirectory())
+        throw new Error('external-binding-conflict:skills');
+    for (const [kind, entry, owner] of [['mcp', mcp, MCP_OWNER], ['skills', skills, SKILLS_OWNER]]) {
+        const proof = owned.filter(op => op.kind === 'json' && op.ownershipId === owner);
+        if (!proof.length)
+            verified.push(configBinding(kind, target, entry.path, source));
+        else if (proof.length !== 1 || proof[0].target !== target || !isDeepStrictEqual(proof[0].afterValue, entry.value)
+            || (kind === 'mcp' && !isDeepStrictEqual(proof[0].path, entry.path)))
+            throw new Error(`external-binding-conflict:${kind}`);
+    }
+    const files = await commandFiles(root, config);
+    for (const name of commandNames) {
+        const targets = ['command', 'commands'].map(dir => join(root, dir, `${name}.md`));
+        const proof = owned.filter(op => op.kind === 'file' && targets.includes(op.target));
+        const actual = files.get(name);
+        if (proof.length) {
+            const pending = planned.find(op => op.kind === 'file' && op.target === proof[0].target);
+            const content = pending ? pending.before : proof[0].after;
+            if (proof.length > 1 || (actual && actual.target !== proof[0].target))
+                throw new Error('profile-command-collision-conflict');
+            if (content === null ? actual !== undefined : !actual?.bytes.equals(Buffer.from(content)))
+                throw new Error('owned-command-conflict');
+        }
+        else {
+            if (!actual)
+                throw new Error('external-binding-conflict:command');
+            verified.push({ kind: 'command', path: [], target: actual.target, sha256: bindingHash(actual.bytes) });
+        }
+    }
+    if (!bindingListEqual(verified, expected))
+        throw new Error('external-binding-changed-conflict');
+}
+async function verifyReceiptIntegration(receipt) {
+    if (!receipt.externalBindings || !receipt.runtimeIdentity)
+        return; // Pre-0.8.1 receipts have no external proof.
+    const identity = await runtimeIdentity(receipt.pythonExe, receipt.runtimeIdentity.vault);
+    if (!isDeepStrictEqual(identity, receipt.runtimeIdentity))
+        throw new Error('runtime-path-changed-conflict');
+    const profile = await readProfile(receipt.root);
+    if (profile.text === null)
+        throw new Error('external-binding-conflict:profile');
+    const skills = join(receipt.packageDir, 'skills');
+    const skillsDir = (await stat(skills).catch(() => undefined))?.isDirectory() ? skills : resolve(receipt.packageDir, '..', '..', 'skills');
+    await verifyIntegration(receipt.root, profile.path, profile.text, receipt.operations, receipt.externalBindings, { pythonExe: receipt.pythonExe, packageDir: receipt.packageDir, vault: identity.vault, skillsDir, artifactDir: dirname(receipt.artifacts.serverPath) });
 }
 export async function planInstall(input) {
     if (!input.configDir || !input.artifactDir || !input.pythonExe || !input.vault || !input.packageDir || !input.skillsDir || !input.mcpCommand?.length)
@@ -357,40 +552,30 @@ export async function planInstall(input) {
     const diagnostics = [];
     const backupRoot = join(state, 'backups');
     const ownedTargets = new Map();
+    const identity = await runtimeIdentity(input.pythonExe, input.vault);
     let priorOperations = [];
     let baseReceiptTransactionId = null;
     const priorReceiptText = await readOptional(join(state, 'receipt.json'));
     if (priorReceiptText) {
         const priorReceipt = validateReceipt(JSON.parse(priorReceiptText));
-        if (resolve(priorReceipt.root).toLocaleLowerCase() !== root.toLocaleLowerCase()
-            || resolve(priorReceipt.journal).toLocaleLowerCase() !== journalPath.toLocaleLowerCase())
+        if (!sameLogicalPath(priorReceipt.root, root) || !sameLogicalPath(priorReceipt.journal, journalPath))
             throw new Error('ownership-receipt-location-invalid');
         await validateReceiptFilesystem(priorReceipt);
+        await verifyReceiptIntegration(priorReceipt);
         baseReceiptTransactionId = priorReceipt.transactionId;
         priorOperations = priorReceipt.operations;
-        for (const operation of priorReceipt.operations)
+        for (const operation of priorOperations)
             if (operation.kind === 'file')
-                ownedTargets.set(resolve(operation.target), operation.after);
+                ownedTargets.set(operation.target, operation.after);
     }
-    let configPath = join(root, configNames[0]);
-    let existingConfig = null;
-    for (const name of configNames) {
-        const candidate = join(root, name);
-        const value = await readOptional(candidate);
-        if (value !== null) {
-            configPath = candidate;
-            existingConfig = value;
-            break;
-        }
-    }
-    let configText = await readOptional(configPath);
-    if (existingConfig !== null)
-        configText = existingConfig;
-    if (configText === null) {
-        operations.push(opFile(configPath, null, '{}\n'));
-        configText = '{}\n';
-    }
-    let config = validateHostConfig(configText);
+    const profile = await readProfile(root);
+    const configPath = profile.path;
+    const configText = profile.text ?? '{}\n';
+    if (profile.text === null)
+        operations.push(opFile(configPath, null, configText));
+    const config = validateHostConfig(configText);
+    const view = profileView(config);
+    const externalBindings = [];
     const migrationPlan = await planMigration({
         roots: [...defaultLegacyRoots(root, input.projectRoot ?? process.cwd()), ...(input.migration?.roots ?? [])],
         backupDir: join(state, 'backups'), decisions: input.migration?.decisions ?? {},
@@ -398,108 +583,61 @@ export async function planInstall(input) {
     if (input.releaseRepair && migrationPlan.items.length)
         throw new Error('release-repair-needs-legacy-review');
     const pluginModule = resolve(input.artifactDir);
-    const plugin = Array.isArray(config.plugin) ? [...config.plugin] : [];
-    const previousPluginOperation = priorOperations.find((operation) => operation.kind === 'json' && operation.path?.[0] === 'plugin' && operation.ownershipId === SERVER_OWNER);
-    const previousPluginSpec = previousPluginOperation?.afterIdentity ?? previousPluginOperation?.identity;
-    const mcp = config.mcp && typeof config.mcp === 'object' ? config.mcp : {};
-    const existingBrainRegistration = Object.entries(mcp).find(([name, value]) => {
-        if (!['brain', 'symbiosis-brain'].includes(name) || !value || typeof value !== 'object')
-            return false;
-        const server = value;
-        const command = server.command;
-        if (server.enabled === false || !Array.isArray(command) || command.length === 0 || command.some((part) => typeof part !== 'string'))
-            return false;
-        const isBrainCommand = command.some((part) => /symbiosis_brain\.(?:server|install_cli)/.test(part))
-            || /(?:^|[\\/])symbiosis-brain(?:\.exe)?$/i.test(command[0]);
-        return isBrainCommand;
-    });
-    const priorMcpOperation = priorOperations.find((operation) => operation.kind === 'json' && operation.path?.[0] === 'mcp'
-        && operation.path.length === 2 && operation.ownershipId === MCP_OWNER);
-    if (existingBrainRegistration) {
-        const [name, value] = existingBrainRegistration;
-        const server = value;
-        const command = server.command;
-        const normalized = (part) => resolve(part).replaceAll('\\', '/').toLocaleLowerCase();
-        const expected = input.mcpCommand;
-        const sameCommand = command.length === expected.length && command.every((part, index) => index === 0
-            ? normalized(part) === normalized(expected[index]) : index === expected.indexOf('--vault') + 1
-            ? normalized(part) === normalized(expected[index]) : part === expected[index]);
-        const previouslyOwned = priorMcpOperation && priorMcpOperation.path?.[1] === name
-            && JSON.stringify(server) === JSON.stringify(priorMcpOperation.afterValue);
-        const environment = server.environment && typeof server.environment === 'object' ? server.environment : {};
-        const envVault = environment.SYMBIOSIS_BRAIN_VAULT;
-        if (!['brain', 'symbiosis-brain'].includes(name) || (!sameCommand && !previouslyOwned)
-            || (!previouslyOwned && envVault !== undefined && (typeof envVault !== 'string' || normalized(envVault) !== normalized(input.vault))))
-            throw new Error('brain-mcp-existing-binding-conflict');
-    }
-    const ownsPlugin = (entry) => Array.isArray(entry) && typeof entry[0] === 'string' && entry[1] && typeof entry[1] === 'object'
-        && (entry[1].adapterId === ADAPTER_OWNER || entry[0] === previousPluginSpec);
-    const existingOwnedIndex = plugin.findIndex(ownsPlugin);
-    const existingOwned = existingOwnedIndex >= 0 ? plugin[existingOwnedIndex] : undefined;
-    const conflictingNewModule = plugin.find((entry) => Array.isArray(entry) && entry[0] === pluginModule && !ownsPlugin(entry));
-    if (conflictingNewModule)
-        throw new Error('server-plugin-module-conflict');
-    const pluginTuple = [pluginModule, { adapterId: ADAPTER_OWNER, enabled: true, python: input.pythonExe, tools: input.packageDir, vault: input.vault,
-            shell: process.platform === 'win32' ? 'powershell' : 'bash', mcpServer: existingBrainRegistration?.[0] ?? 'symbiosis-brain' }];
-    const pluginBeforeIdentity = existingOwned && Array.isArray(existingOwned) && typeof existingOwned[0] === 'string' ? existingOwned[0] : undefined;
-    if (existingOwnedIndex >= 0)
-        plugin[existingOwnedIndex] = pluginTuple;
-    else
-        plugin.push(pluginTuple);
-    const desired = [];
-    for (let index = 0; index < plugin.length; index++) {
-        const entry = plugin[index];
-        const spec = typeof entry === 'string' ? entry : Array.isArray(entry) && typeof entry[0] === 'string' ? entry[0] : '';
-        if (!/brain-recall|symbiosis-brain-recall/i.test(spec) || spec === pluginModule || spec === previousPluginSpec)
+    const existing = brainServer(view);
+    const ownedMcp = priorOperations.filter(op => op.kind === 'json' && op.ownershipId === MCP_OWNER);
+    if (ownedMcp.length > 1 || (ownedMcp[0] && (!existing || ownedMcp[0].target !== configPath
+        || !isDeepStrictEqual(ownedMcp[0].path, existing.path) || !isDeepStrictEqual(ownedMcp[0].afterValue, existing.value))))
+        throw new Error('brain-mcp-owned-binding-conflict');
+    const removals = [];
+    for (const entry of view.plugins) {
+        if (!/brain-recall|symbiosis-brain-recall/i.test(entry.spec) || entry.spec === pluginModule || entry.options?.adapterId === ADAPTER_OWNER)
             continue;
-        const candidate = resolve(root, spec);
-        const legacy = migrationPlan.items.find((item) => resolve(item.path) === candidate);
-        if (!legacy || legacy.action === 'decision-required' || legacy.action === 'keep')
-            throw new Error(`active-legacy-plugin-conflict:${spec}`);
-        desired.push({ path: ['plugin', index], value: undefined, identity: spec });
+        const legacy = migrationPlan.items.find(item => sameLogicalPath(item.path, modulePath(entry.spec, root) ?? resolve(root, entry.spec)));
+        if (!legacy || legacy.action !== 'backup-and-remove')
+            throw new Error('active-legacy-plugin-conflict');
+        removals.push({ path: entry.path, value: undefined, identity: entry.spec });
     }
-    if (config.plugin === undefined || !Array.isArray(config.plugin))
-        desired.push({ path: ['plugin'], value: plugin });
-    else if (existingOwnedIndex >= 0)
-        desired.push({ path: ['plugin', existingOwnedIndex], value: pluginTuple,
-            identity: pluginBeforeIdentity, afterIdentity: pluginModule, ownershipId: SERVER_OWNER });
-    else
-        desired.push({ path: ['plugin', config.plugin.length], value: pluginTuple, identity: pluginModule, ownershipId: SERVER_OWNER });
-    if (config.mcp === undefined)
-        desired.push({ path: ['mcp'], value: {} });
-    if (existingBrainRegistration && !priorMcpOperation)
-        diagnostics.push('existing-correct-brain-mcp-preserved');
-    if (existingBrainRegistration && priorMcpOperation) {
-        const [name, value] = existingBrainRegistration;
-        const server = value;
-        if (JSON.stringify(server) !== JSON.stringify(priorMcpOperation.afterValue))
-            throw new Error('brain-mcp-owned-binding-conflict');
-        const next = { ...server, command: input.mcpCommand };
-        desired.push({ path: ['mcp', name], value: next, ownershipId: MCP_OWNER });
-    }
-    else {
-        if (existingBrainRegistration) { /* verified exact external registration remains user-owned */ }
+    const desired = await pluginEdits(config, { target: configPath, root, module: pluginModule, owner: SERVER_OWNER, prior: priorOperations, removals,
+        options: { adapterId: ADAPTER_OWNER, enabled: true, python: input.pythonExe, tools: input.packageDir, vault: input.vault,
+            shell: process.platform === 'win32' ? 'powershell' : 'bash', mcpServer: existing?.name ?? 'symbiosis-brain' } });
+    if (existing) {
+        if (ownedMcp.length) {
+            const value = { ...existing.value, command: input.mcpCommand };
+            brainLaunch({ ...existing, value }, input);
+            desired.push({ path: existing.path, value, ownershipId: MCP_OWNER });
+        }
         else {
-            if ('symbiosis-brain' in mcp)
-                throw new Error('brain-mcp-name-conflict');
-            desired.push({ path: ['mcp', 'symbiosis-brain'], value: { type: 'local', command: input.mcpCommand, enabled: true }, ownershipId: MCP_OWNER });
+            brainLaunch(existing, input);
+            externalBindings.push(configBinding('mcp', configPath, existing.path, configText));
+            diagnostics.push('existing-correct-brain-mcp-preserved');
         }
     }
-    const skills = config.skills && typeof config.skills === 'object' ? config.skills : {};
-    if (config.skills === undefined)
-        desired.push({ path: ['skills'], value: {} });
-    const paths = Array.isArray(skills.paths) ? skills.paths : [];
-    if (skills.paths === undefined)
-        desired.push({ path: ['skills', 'paths'], value: [] });
-    const previousSkillsOperation = priorOperations.find((operation) => operation.kind === 'json' && operation.path?.[0] === 'skills' && operation.path?.[1] === 'paths' && operation.ownershipId === SKILLS_OWNER);
-    const previousSkillsPath = previousSkillsOperation?.afterIdentity ?? previousSkillsOperation?.identity;
-    if (!paths.includes(input.skillsDir)) {
-        const oldPathIndex = previousSkillsPath ? paths.indexOf(previousSkillsPath) : -1;
-        if (oldPathIndex >= 0)
-            desired.push({ path: ['skills', 'paths', oldPathIndex], value: input.skillsDir,
-                identity: previousSkillsPath, afterIdentity: input.skillsDir, ownershipId: SKILLS_OWNER });
-        else
-            desired.push({ path: ['skills', 'paths', paths.length], value: input.skillsDir, identity: input.skillsDir, ownershipId: SKILLS_OWNER });
+    else {
+        if (config.mcp === undefined)
+            desired.push({ path: ['mcp'], value: {} });
+        if (view.mcpPath.length === 2 && !Object.hasOwn(record(config.mcp) ?? {}, 'servers'))
+            desired.push({ path: view.mcpPath, value: {} });
+        desired.push({ path: [...view.mcpPath, 'symbiosis-brain'], ownershipId: MCP_OWNER,
+            value: { type: 'local', command: input.mcpCommand, ...(view.mcpPath.length === 2 ? { disabled: false } : { enabled: true }) } });
+    }
+    const skills = await matchingSkill(view, root, input.skillsDir);
+    const priorSkills = priorOperations.filter(op => op.kind === 'json' && op.ownershipId === SKILLS_OWNER);
+    const ownedSkill = priorSkills[0];
+    const oldSkill = ownedSkill && view.skills.find(entry => isDeepStrictEqual(entry.path.slice(0, -1), ownedSkill.path?.slice(0, -1))
+        && entry.value === ownedSkill.afterValue);
+    if (priorSkills.length > 1 || (ownedSkill && (ownedSkill.target !== configPath || !oldSkill || (skills && skills !== oldSkill))))
+        throw new Error('skills-ownership-conflict');
+    if (skills) {
+        if (!ownedSkill)
+            externalBindings.push(configBinding('skills', configPath, skills.path, configText));
+    }
+    else {
+        if (config.skills === undefined && view.skillsPath.length === 2)
+            desired.push({ path: ['skills'], value: {} });
+        if (config.skills === undefined || (view.skillsPath.length === 2 && !Object.hasOwn(record(config.skills) ?? {}, 'paths')))
+            desired.push({ path: view.skillsPath, value: [] });
+        desired.push({ path: oldSkill?.path ?? [...view.skillsPath, view.skills.length], value: input.skillsDir,
+            identity: oldSkill?.value ?? input.skillsDir, afterIdentity: input.skillsDir, ownershipId: SKILLS_OWNER });
     }
     addJsonChanges(configPath, configText, operations, desired, backupRoot);
     const projectRoot = resolve(input.projectRoot ?? process.cwd());
@@ -509,21 +647,16 @@ export async function planInstall(input) {
             const projectText = await readOptional(target);
             if (projectText === null || target === configPath)
                 continue;
-            const projectConfig = validateHostConfig(projectText);
-            if (!Array.isArray(projectConfig.plugin))
-                continue;
-            const projectPlugins = projectConfig.plugin;
+            const projectPlugins = profileView(validateHostConfig(projectText)).plugins;
             const removals = [];
-            for (let index = 0; index < projectPlugins.length; index++) {
-                const entry = projectPlugins[index];
-                const spec = typeof entry === 'string' ? entry : Array.isArray(entry) && typeof entry[0] === 'string' ? entry[0] : '';
-                if (!/brain-recall|symbiosis-brain-recall/i.test(spec))
+            for (const entry of projectPlugins) {
+                if (!/brain-recall|symbiosis-brain-recall/i.test(entry.spec))
                     continue;
-                const legacyPath = resolve(projectRoot, spec);
-                const legacy = migrationPlan.items.find((item) => resolve(item.path) === legacyPath);
+                const legacyPath = modulePath(entry.spec, projectConfigDir) ?? resolve(projectRoot, entry.spec);
+                const legacy = migrationPlan.items.find(item => sameLogicalPath(item.path, legacyPath));
                 if (!legacy || legacy.action !== 'backup-and-remove')
-                    throw new Error(`project-legacy-plugin-reference-conflict:${target}`);
-                removals.push({ path: ['plugin', index], value: undefined, identity: spec });
+                    throw new Error('project-legacy-plugin-reference-conflict');
+                removals.push({ path: entry.path, value: undefined, identity: entry.spec });
             }
             if (removals.length)
                 addJsonChanges(target, projectText, operations, removals, backupRoot);
@@ -531,59 +664,41 @@ export async function planInstall(input) {
     }
     const tuiDir = resolve(input.tuiConfigDir ?? root);
     const tuiPath = join(tuiDir, 'tui.json');
-    let tuiText = await readOptional(tuiPath);
+    const tuiBytes = await readRegular(tuiPath);
+    let tuiText = tuiBytes === null ? null : text(tuiBytes);
     if (tuiText === null) {
         operations.push(opFile(tuiPath, null, '{}\n'));
         tuiText = '{}\n';
     }
-    const tuiBaseText = tuiText;
     const tuiConfig = validateHostConfig(tuiText);
-    const tuiPlugins = Array.isArray(tuiConfig.plugin) ? [...tuiConfig.plugin] : [];
-    const tuiSpec = pluginModule;
-    const priorTuiOperation = priorOperations.find((operation) => operation.kind === 'json' && operation.target === tuiPath && operation.path?.[0] === 'plugin' && operation.ownershipId === TUI_OWNER);
-    const priorTuiSpec = priorTuiOperation?.afterIdentity ?? priorTuiOperation?.identity;
-    const ownsTui = (entry) => Array.isArray(entry) && typeof entry[0] === 'string' && entry[1] && typeof entry[1] === 'object'
-        && (entry[1].adapterId === ADAPTER_OWNER || entry[0] === priorTuiSpec);
-    const ownedTuiIndex = tuiPlugins.findIndex(ownsTui);
-    const conflictingTuiModule = tuiPlugins.find((entry) => Array.isArray(entry) && entry[0] === tuiSpec && !ownsTui(entry));
-    if (conflictingTuiModule)
-        throw new Error('tui-plugin-module-conflict');
-    const tuiTuple = [tuiSpec, { adapterId: ADAPTER_OWNER, enabled: true }];
-    if (ownedTuiIndex >= 0) {
-        const oldSpec = Array.isArray(tuiPlugins[ownedTuiIndex]) ? tuiPlugins[ownedTuiIndex][0] : undefined;
-        const change = changeFromCurrent(tuiText, ['plugin', ownedTuiIndex], tuiTuple, oldSpec, tuiSpec);
-        const op = jsonOperation(tuiPath, tuiText, change, TUI_OWNER);
-        operations.push(op);
-        tuiText = applyJsonChange(tuiText, change, 'forward');
-        op.after = hashText(tuiText);
-        op.afterContent = tuiText;
-    }
-    else {
-        if (tuiPlugins.some((entry) => entry === tuiSpec))
-            throw new Error('tui-plugin-module-conflict');
-        if (tuiConfig.plugin === undefined) {
-            const change = changeFromCurrent(tuiText, ['plugin'], []);
-            const operation = jsonOperation(tuiPath, tuiText, change);
-            operations.push(operation);
-            tuiText = applyJsonChange(tuiText, change, 'forward');
-            operation.after = hashText(tuiText);
-            operation.afterContent = tuiText;
-        }
-        const change = changeFromCurrent(tuiText, ['plugin', tuiPlugins.length], tuiTuple, tuiSpec);
-        const op = jsonOperation(tuiPath, tuiText, change, TUI_OWNER);
-        operations.push(op);
-        tuiText = applyJsonChange(tuiText, change, 'forward');
-        op.after = hashText(tuiText);
-        op.afterContent = tuiText;
-    }
-    for (const operation of operations.filter((op) => op.target === tuiPath && op.kind === 'json' && !op.backup)) {
-        operation.backup = join(backupRoot, `${randomUUID()}.bak`);
-        operation.backupContent = tuiBaseText;
-        operation.baseContent = tuiBaseText;
-    }
+    const tuiEdits = await pluginEdits(tuiConfig, { target: tuiPath, root: tuiDir, module: pluginModule, owner: TUI_OWNER, prior: priorOperations,
+        options: { adapterId: ADAPTER_OWNER, enabled: true } });
+    addJsonChanges(tuiPath, tuiText, operations, tuiEdits, backupRoot);
     const commands = renderCommands();
-    for (const name of commandNames)
-        await addTargetFile(operations, join(root, 'command', `${name}.md`), commands[name], backupRoot, ownedTargets);
+    const existingCommands = await commandFiles(root, config);
+    for (const name of commandNames) {
+        const locations = ['command', 'commands'].map(dir => join(root, dir, `${name}.md`));
+        const owned = locations.filter(target => ownedTargets.has(target));
+        const actual = existingCommands.get(name);
+        if (owned.length > 1 || (owned.length && actual?.target !== owned[0]))
+            throw new Error('owned-command-conflict');
+        if (owned.length) {
+            const target = owned[0];
+            const before = ownedTargets.get(target);
+            if (before == null || !actual.bytes.equals(Buffer.from(before)))
+                throw new Error('owned-command-conflict');
+            if (before !== commands[name])
+                operations.push(opFile(target, before, commands[name], join(backupRoot, `${randomUUID()}.bak`)));
+        }
+        else if (actual) {
+            const raw = actual.bytes;
+            if (!raw.equals(Buffer.from(commands[name])) && !raw.equals(Buffer.from(commands[name].replaceAll('\n', '\r\n'))))
+                throw new Error('owned-command-conflict');
+            externalBindings.push({ kind: 'command', path: [], target: actual.target, sha256: bindingHash(raw) });
+        }
+        else
+            operations.push(opFile(locations[view.native ? 1 : 0], null, commands[name]));
+    }
     const skillDiagnostics = await duplicateSkillDiagnostics(input.skillsDir);
     diagnostics.push(...skillDiagnostics);
     if (skillDiagnostics.some((item) => item.startsWith('skill-precedence-unknown:')))
@@ -603,16 +718,14 @@ export async function planInstall(input) {
         if (op.kind === 'file' && op.before !== null && op.backup)
             diagnostics.push(`backup:${op.backup}`);
     }
-    return { root, journalPath, pythonExe: input.pythonExe, resourceInput: structuredClone(input), artifacts, operations, priorOperations, baseReceiptTransactionId, transactionId: randomUUID(), diagnostics };
+    return { root, configPath, journalPath, pythonExe: input.pythonExe, resourceInput: structuredClone(input), runtimeIdentity: identity, externalBindings, artifacts, operations, priorOperations, baseReceiptTransactionId, transactionId: randomUUID(), diagnostics };
 }
 async function writeOperation(operation, pythonExe, release) {
     if (operation.kind === 'file') {
         await release.recover(operation.target, pythonExe);
         const currentFile = await readOptional(operation.target);
-        if (currentFile !== operation.before && currentFile !== operation.after)
+        if (currentFile !== operation.before)
             throw new Error(`install-conflict:${operation.target}`);
-        if (currentFile === operation.after)
-            return;
         if (operation.backup && operation.before !== null) {
             const existing = await readOptional(operation.backup);
             if (existing !== null && existing !== operation.before)
@@ -634,11 +747,15 @@ async function writeOperation(operation, pythonExe, release) {
     const current = await readOptional(operation.target);
     if (current === null)
         throw new Error(`missing-json-target:${operation.target}`);
-    const updated = applyJsonChange(current, operationChange(operation), 'forward');
+    const change = operationChange(operation);
+    if (!isJsonChangeAtBefore(current, change))
+        throw new Error('install-json-preimage-conflict');
+    const updated = applyJsonChange(current, change, 'forward');
     validateHostConfig(updated);
     await release.conditional(operation.target, updated, hashText(current), pythonExe);
 }
 async function preflightOperations(operations) {
+    const projected = new Map();
     const targets = new Map();
     for (const operation of operations)
         targets.set(operation.target, [...(targets.get(operation.target) ?? []), operation]);
@@ -646,27 +763,31 @@ async function preflightOperations(operations) {
         let current = await readOptional(target);
         for (const operation of group) {
             if (operation.kind === 'file') {
-                if (current !== operation.before && current !== operation.after)
-                    throw new Error(`stale-install-plan:${target}`);
+                if (current !== operation.before)
+                    throw new Error('stale-install-plan:file-preimage');
                 current = operation.after;
             }
             else {
                 if (current === null)
                     throw new Error(`stale-install-plan:${target}`);
                 try {
-                    current = applyJsonChange(current, operationChange(operation), 'forward');
+                    const change = operationChange(operation);
+                    if (!isJsonChangeAtBefore(current, change))
+                        throw new Error('install-json-preimage-conflict');
+                    current = applyJsonChange(current, change, 'forward');
                     validateHostConfig(current);
                 }
                 catch {
-                    throw new Error(`stale-install-plan:${target}`);
+                    throw new Error('stale-install-plan:json-preimage');
                 }
             }
         }
+        projected.set(target, current);
     }
+    return projected;
 }
 export async function applyInstall(plan, options = {}) {
-    if (resolve(plan.resourceInput.configDir).toLocaleLowerCase() !== resolve(plan.root).toLocaleLowerCase()
-        || resolve(plan.resourceInput.pythonExe).toLocaleLowerCase() !== resolve(plan.pythonExe).toLocaleLowerCase()
+    if (!sameLogicalPath(plan.resourceInput.configDir, plan.root) || !sameLogicalPath(plan.resourceInput.pythonExe, plan.pythonExe)
         || JSON.stringify(portableMcpCommand(plan.resourceInput.pythonExe, plan.resourceInput.vault)) !== JSON.stringify(plan.resourceInput.mcpCommand))
         throw new Error('stale-install-plan-resource-binding');
     const revalidatedArtifacts = await validateRuntimeResources(plan.resourceInput);
@@ -677,6 +798,23 @@ export async function applyInstall(plan, options = {}) {
         await validatePhysicalPath(target);
     const release = await acquireInstallLock(plan.root, plan.pythonExe, plan.resourceInput.packageDir);
     try {
+        const checkIdentity = async () => {
+            release.assertHeld();
+            if (!isDeepStrictEqual(await runtimeIdentity(plan.pythonExe, plan.resourceInput.vault), plan.runtimeIdentity))
+                throw new Error('runtime-path-changed-conflict');
+        };
+        await checkIdentity();
+        const snapshot = await readProfile(plan.root);
+        if (snapshot.path !== plan.configPath)
+            throw new Error('profile-target-changed-conflict');
+        for (const binding of plan.externalBindings) {
+            if (!validExternalBinding(binding, plan.root))
+                throw new Error('ownership-external-bindings-invalid');
+            const current = binding.kind === 'command' ? await readRegular(binding.target) : null;
+            if ((binding.kind === 'command' ? current && bindingHash(current)
+                : binding.target === snapshot.path && snapshot.text !== null && configBinding(binding.kind, binding.target, binding.path, snapshot.text).sha256) !== binding.sha256)
+                throw new Error('external-binding-changed-conflict');
+        }
         if (await readOptional(plan.journalPath)) {
             const recovery = await recoverJournalUnlocked(plan.journalPath, { lease: release });
             if (recovery.status === 'conflict')
@@ -689,11 +827,18 @@ export async function applyInstall(plan, options = {}) {
             throw new Error('stale-install-plan-receipt-changed');
         if (previousReceipt) {
             await validateReceiptFilesystem(previousReceipt);
+            await verifyReceiptIntegration(previousReceipt);
             await recoverConditionalTargets(previousReceipt.operations, plan.pythonExe, release);
             await verifyOwnedState(previousReceipt.operations);
         }
         await recoverConditionalTargets(plan.operations, plan.pythonExe, release);
-        await preflightOperations(plan.operations);
+        const projected = await preflightOperations(plan.operations);
+        const profile = await readProfile(plan.root);
+        const plannedText = projected.get(plan.configPath) ?? profile.text;
+        if (profile.path !== plan.configPath || plannedText === null)
+            throw new Error('profile-target-changed-conflict');
+        const owned = mergeOwnership(previousReceipt?.operations ?? [], plan.operations);
+        await verifyIntegration(plan.root, plan.configPath, plannedText, owned, plan.externalBindings, plan.resourceInput, plan.operations);
         const serverBytes = await readFile(plan.artifacts.serverPath);
         const tuiBytes = await readFile(plan.artifacts.tuiPath);
         if (createHash('sha256').update(serverBytes).digest('hex') !== plan.artifacts.serverSha256
@@ -723,9 +868,15 @@ export async function applyInstall(plan, options = {}) {
             if (options.failAfter === writes)
                 throw new Error('injected-install-failure');
         }
+        await checkIdentity();
+        const installed = await readProfile(plan.root);
+        if (installed.path !== plan.configPath || installed.text === null)
+            throw new Error('profile-target-changed-conflict');
+        const installedOwnership = mergeOwnership(previousReceipt?.operations ?? [], journal.operations);
+        await verifyIntegration(plan.root, installed.path, installed.text, installedOwnership, plan.externalBindings, plan.resourceInput);
         const receipt = { schema: 1, transactionId: journal.transactionId, root: plan.root, pythonExe: plan.pythonExe, packageDir: plan.resourceInput.packageDir, artifacts: plan.artifacts,
-            journal: plan.journalPath, operations: mergeOwnership(plan.priorOperations, journal.operations),
-            targetManifest: [...new Set(mergeOwnership(plan.priorOperations, journal.operations).map((operation) => resolve(operation.target)))],
+            journal: plan.journalPath, operations: installedOwnership, runtimeIdentity: plan.runtimeIdentity, externalBindings: plan.externalBindings,
+            targetManifest: [...new Set(installedOwnership.map((operation) => resolve(operation.target)))],
             installedAt: new Date().toISOString() };
         await release.write(join(state, 'receipt.json'), `${JSON.stringify(receipt, null, 2)}\n`);
         if (options.crashAfterReceipt)
@@ -745,14 +896,29 @@ export async function reverseTarget(operations, observed) {
     const baseline = operations[0].baseContent ?? (operations[0].kind === 'file' ? operations[0].before : undefined);
     if (baseline !== undefined && current === baseline)
         return { status: 'ok', target, content: current };
-    const original = operations.find((operation) => operation.baseContent !== undefined)?.baseContent;
-    const finalOwnedHash = [...operations].reverse().find((operation) => operation.after !== null)?.after;
-    const createdFile = operations.find((operation) => operation.kind === 'file' && operation.before === null);
-    if (createdFile && current !== null && (finalOwnedHash === undefined || hashText(current) !== finalOwnedHash) && containsJsoncComment(current))
-        return { status: 'conflict', target, content: current, reason: 'user-comment-in-created-config' };
-    if (original !== undefined && current !== null && finalOwnedHash !== undefined && hashText(current) === finalOwnedHash) {
-        return { status: 'ok', target, content: createdFile ? null : original };
+    const observedHash = hashText(current);
+    const matchesOwnedHash = current !== null && operations.some(op => op.kind === 'json' && op.after === observedHash);
+    if (baseline !== undefined && matchesOwnedHash) {
+        // A repair's after-hash can include foreign edits. Restore the whole file only if owned edits alone reproduce it.
+        let replay = baseline;
+        try {
+            for (const op of operations) {
+                if (op.kind === 'file' && replay === op.before)
+                    replay = op.after;
+                else if (op.kind === 'json' && replay !== null)
+                    replay = applyJsonChange(replay, operationChange(op), 'forward');
+                else
+                    throw new Error('ownership-replay-mismatch');
+            }
+            if (replay === current)
+                return { status: 'ok', target, content: baseline };
+        }
+        catch { /* Use the per-edit checks below. */ }
     }
+    const createdFile = operations.find((operation) => operation.kind === 'file' && operation.before === null);
+    const finalOwnedHash = [...operations].reverse().find(op => op.after !== null)?.after;
+    if (createdFile && current !== null && observedHash !== finalOwnedHash && containsJsoncComment(current))
+        return { status: 'conflict', target, content: current, reason: 'user-comment-in-created-config' };
     const alreadyBefore = operations.every((operation) => operation.kind === 'file'
         ? current === operation.before
         : (current === null && operation.beforeValue === undefined) || (current !== null && isJsonChangeAtBefore(current, operationChange(operation))));
@@ -898,7 +1064,7 @@ export async function inspectInstall(root) {
     const pending = await readOptional(journal);
     if (pending) {
         const pendingJournal = validateJournal(JSON.parse(pending));
-        if (resolve(pendingJournal.root).toLocaleLowerCase() !== resolve(root).toLocaleLowerCase())
+        if (!sameLogicalPath(pendingJournal.root, resolve(root)))
             return { status: 'conflict', conflicts: ['journal-root-mismatch'], diagnostics: ['journal-root-mismatch'], journal };
         let recovery;
         try {
@@ -921,10 +1087,20 @@ export async function inspectInstall(root) {
     }
     const receipt = validateReceipt(JSON.parse(receiptText));
     const conflicts = [];
-    if (resolve(receipt.root).toLocaleLowerCase() !== resolve(root).toLocaleLowerCase()
-        || resolve(receipt.journal).toLocaleLowerCase() !== resolve(root, ownDir, 'journal.json').toLocaleLowerCase())
+    if (!sameLogicalPath(receipt.root, resolve(root)) || !sameLogicalPath(receipt.journal, resolve(root, ownDir, 'journal.json')))
         return { status: 'conflict', conflicts: ['receipt-root-mismatch'], diagnostics: ['receipt-root-mismatch'] };
     await validateReceiptFilesystem(receipt);
+    if (receipt.runtimeIdentity) {
+        try {
+            // Inspection must not launch an interpreter read from a receipt. Apply checks again under its lock.
+            await verifyReceiptIntegration(receipt);
+            if (await readOptional(journal) || await readOptional(join(receipt.root, ownDir, 'receipt.json')) !== receiptText)
+                throw new Error('inspection-snapshot-changed');
+        }
+        catch {
+            conflicts.push('external-or-runtime-binding-conflict');
+        }
+    }
     for (const [path, expectedHash] of [[receipt.artifacts.serverPath, receipt.artifacts.serverSha256], [receipt.artifacts.tuiPath, receipt.artifacts.tuiSha256]]) {
         const bytes = await readFile(path).catch(() => undefined);
         if (!bytes || createHash('sha256').update(bytes).digest('hex') !== expectedHash)
@@ -941,13 +1117,17 @@ export async function inspectInstall(root) {
     const legacyConflicts = migration.items.map((item) => item.path);
     const projectLegacy = await inspectProjectLegacy(process.cwd(), resolve(root));
     legacyConflicts.push(...projectLegacy.paths);
-    const installedSkillsPath = receipt.operations.find((operation) => operation.kind === 'json' && operation.path?.[0] === 'skills' && operation.path?.[1] === 'paths' && typeof operation.afterValue === 'string')?.afterValue;
-    const skillDiagnostics = typeof installedSkillsPath === 'string' ? await duplicateSkillDiagnostics(installedSkillsPath) : ['canonical-skills-path-not-owned'];
+    const installedSkillsPath = receipt.operations.find(operation => operation.kind === 'json' && operation.ownershipId === SKILLS_OWNER)?.afterValue;
+    const managedSkills = join(receipt.packageDir, 'skills');
+    const externalSkills = receipt.externalBindings?.some(binding => binding.kind === 'skills')
+        ? (await stat(managedSkills).catch(() => undefined))?.isDirectory() ? managedSkills : resolve(receipt.packageDir, '..', '..', 'skills') : undefined;
+    const skillsPath = externalSkills ?? installedSkillsPath;
+    const skillDiagnostics = typeof skillsPath === 'string' ? await duplicateSkillDiagnostics(skillsPath) : ['canonical-skills-path-not-owned'];
     return { status: conflicts.length || legacyConflicts.length || skillDiagnostics.length > 0 ? 'conflict' : 'installed', conflicts: [...new Set([...conflicts, ...legacyConflicts, ...skillDiagnostics])], diagnostics: [...migration.diagnostics, ...projectLegacy.diagnostics, ...skillDiagnostics] };
 }
 export async function removeOwned(receipt, expectedRoot) {
     receipt = validateReceipt(receipt);
-    if (resolve(expectedRoot).toLocaleLowerCase() !== resolve(receipt.root).toLocaleLowerCase())
+    if (!sameLogicalPath(receipt.root, resolve(expectedRoot)))
         return { status: 'conflict', conflicts: ['receipt-root-mismatch'] };
     await validateInstallState(resolve(expectedRoot));
     const release = await acquireInstallLock(expectedRoot, receipt.pythonExe, receipt.packageDir);
@@ -967,7 +1147,7 @@ export async function removeOwned(receipt, expectedRoot) {
         const recovery = await recoverJournalUnlocked(receipt.journal, { lease: release });
         if (recovery.status === 'conflict')
             return { status: 'conflict', conflicts: recovery.conflicts };
-        if (resolve(receipt.journal).toLocaleLowerCase() !== resolve(receipt.root, ownDir, 'journal.json').toLocaleLowerCase()
+        if (!sameLogicalPath(receipt.journal, resolve(receipt.root, ownDir, 'journal.json'))
             || resolve(receipt.root) !== receipt.root)
             return { status: 'conflict', conflicts: ['receipt-location-invalid'] };
         await validateReceiptFilesystem(receipt);

@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { parseConfig } from './config-edit.ts';
+import { parseConfig, profileView } from './profile.ts';
 
 const LEGACY = new Map<string, string>([
   ['brain-recall.ts', '/* synthetic legacy adapter */\nexport default {}\n'],
@@ -64,18 +64,33 @@ export async function inspectProjectLegacy(projectRoot: string, globalConfigDir?
   if (process.env.OPENCODE_CONFIG) configDirs.add(resolve(process.env.OPENCODE_CONFIG, '..'));
   if (process.env.XDG_CONFIG_HOME) configDirs.add(join(process.env.XDG_CONFIG_HOME, 'opencode'));
   if (process.env.APPDATA) configDirs.add(join(process.env.APPDATA, 'opencode'));
-  for (const dir of configDirs) for (const name of ['opencode.json', 'opencode.jsonc']) {
-    const file = join(dir, name);
-    let config: Record<string, unknown>;
-    try { config = parseConfig(await readFile(file, 'utf8')); } catch { continue; }
-    if (!Array.isArray(config.plugin)) continue;
-    for (const entry of config.plugin) {
-      const spec = typeof entry === 'string' ? entry : Array.isArray(entry) && typeof entry[0] === 'string' ? entry[0] : '';
-      if (/brain-recall|symbiosis-brain-recall/i.test(spec)) references.push(spec);
+  const ambiguous = new Set<string>();
+  for (const dir of configDirs) {
+    const present: string[] = [];
+    for (const name of ['opencode.json', 'opencode.jsonc']) {
+      const file = join(dir, name);
+      try {
+        const info = await lstat(file);
+        present.push(file);
+        if (!info.isFile()) ambiguous.add(file);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') ambiguous.add(file);
+      }
+    }
+    if (present.length > 1) for (const file of present) ambiguous.add(file);
+    for (const file of present) {
+      if (ambiguous.has(file)) continue;
+      try {
+        const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await readFile(file));
+        for (const entry of profileView(parseConfig(source)).plugins) {
+          if (/brain-recall|symbiosis-brain-recall/i.test(entry.spec)) references.push(entry.spec);
+        }
+      } catch { ambiguous.add(file); }
     }
   }
-  const paths = [...plan.items.map((item) => item.path), ...references];
-  return { active: paths.length > 0, paths, diagnostics: [`project-local-scan-only:${resolve(projectRoot)}`] };
+  const paths = [...new Set([...plan.items.map(item => item.path), ...references, ...ambiguous])];
+  return { active: paths.length > 0, paths, diagnostics: [`project-local-scan-only:${resolve(projectRoot)}`,
+    ...(ambiguous.size ? ['legacy-profile-ambiguous'] : [])] };
 }
 
 export { LEGACY as knownLegacyFiles };

@@ -4,8 +4,8 @@
   "sources": [
     {
       "path": "install/cli.ts",
-      "sha256": "745473e40f1ad1abf7df891b4a28f8a4fcb859f1fe632041b2e91f257bab0470",
-      "size": 56705
+      "sha256": "75a1c56c3b4a97e470b2a62c00af44f7032014066fd4f54a62a90d627fa43670",
+      "size": 66486
     },
     {
       "path": "install/commands.ts",
@@ -14,8 +14,8 @@
     },
     {
       "path": "install/config-edit.ts",
-      "sha256": "288e36631935f1c931ba6bd58c3b92a416e1c496de11c2914bc3d46da000a48d",
-      "size": 8695
+      "sha256": "a93d2de71cffe1cded3cd559b4cb57c5b0e098a99b803a84743117099fa8be82",
+      "size": 7441
     },
     {
       "path": "install/install_lock.py",
@@ -34,13 +34,18 @@
     },
     {
       "path": "install/migration.ts",
-      "sha256": "aed2674886056773dfe14a97572d2e3b6cf3741e2795685eefe89fc55e8fca97",
-      "size": 5080
+      "sha256": "3d31b4ac34cd5abecaec1c3fbda143da3fcea1e590c2a23b55d38bc912cc84ba",
+      "size": 5589
     },
     {
       "path": "install/ownership.ts",
-      "sha256": "62299253ddd509f96c102404383c97441f04f52dff42ebb1d515a3a6451af987",
-      "size": 11972
+      "sha256": "1213e95cc4fd37630a8e2a8096ef70da1781644cdb04a3f3cfdfded8a0a23b04",
+      "size": 12336
+    },
+    {
+      "path": "install/profile.ts",
+      "sha256": "9ba9f00158c550110e99ef6da1a3111fa2731ed2944f4a743f5432c845826ed4",
+      "size": 12247
     },
     {
       "path": "package-lock.json",
@@ -54,8 +59,8 @@
     },
     {
       "path": "server.ts",
-      "sha256": "f870a6917730e061d4148a7c71d3ac6fc58157fd2e3f649cc8c13f8c17a8857a",
-      "size": 22988
+      "sha256": "95d12f5954e4927260bdcc5c2b968bb1dee2af29240b3aba0f9cee58d822be0f",
+      "size": 21904
     },
     {
       "path": "src/action-matcher.ts",
@@ -94,8 +99,8 @@
     },
     {
       "path": "src/recall-binding.ts",
-      "sha256": "2e7f1ac8ecbfea7cb6d4f84f11e189fedd5df8b284a00bea19a6d8d32854de2a",
-      "size": 4198
+      "sha256": "fe3d467807f6b9a5412595a9266e43349e445fc181affe488b06a5a48fda734f",
+      "size": 5883
     },
     {
       "path": "src/save-checkpoint.ts",
@@ -131,13 +136,13 @@
   "files": [
     {
       "path": "install/cli.mjs",
-      "sha256": "097ab561ed1f2c85505fcdd04039a159658b7491dfb9bd468a381ebd354a0b62",
-      "size": 56977
+      "sha256": "a43656708aeda0c27acf0b1085ade711d6ba098d30038ef768ed820fb88763f2",
+      "size": 66693
     },
     {
       "path": "install/cli.ts",
-      "sha256": "745473e40f1ad1abf7df891b4a28f8a4fcb859f1fe632041b2e91f257bab0470",
-      "size": 56705
+      "sha256": "75a1c56c3b4a97e470b2a62c00af44f7032014066fd4f54a62a90d627fa43670",
+      "size": 66486
     },
     {
       "path": "install/commands.mjs",
@@ -151,13 +156,13 @@
     },
     {
       "path": "install/config-edit.mjs",
-      "sha256": "91a7454efa1a42a587ded62608717ad520de627dc462e7fd5caa6afece058551",
-      "size": 8455
+      "sha256": "04e15dbae77f00f0673c453ecf11d3f5849b32bbcdd2e002868ce09c2c95b653",
+      "size": 7139
     },
     {
       "path": "install/config-edit.ts",
-      "sha256": "288e36631935f1c931ba6bd58c3b92a416e1c496de11c2914bc3d46da000a48d",
-      "size": 8695
+      "sha256": "a93d2de71cffe1cded3cd559b4cb57c5b0e098a99b803a84743117099fa8be82",
+      "size": 7441
     },
     {
       "path": "install/install_lock.py",
@@ -186,13 +191,13 @@
     },
     {
       "path": "install/migration.mjs",
-      "sha256": "52630b46586f15d4f49f6b8419a70b931c264cf119a25361f6df8915ec9691b9",
-      "size": 4807
+      "sha256": "96f8c6257dcc92de31c8e2769d0a28a891943811e6f5fb0743be2c9844e57aaa",
+      "size": 5414
     },
     {
       "path": "install/migration.ts",
-      "sha256": "aed2674886056773dfe14a97572d2e3b6cf3741e2795685eefe89fc55e8fca97",
-      "size": 5080
+      "sha256": "3d31b4ac34cd5abecaec1c3fbda143da3fcea1e590c2a23b55d38bc912cc84ba",
+      "size": 5589
     },
     {
       "path": "install/ownership.mjs",
@@ -201,8 +206,18 @@
     },
     {
       "path": "install/ownership.ts",
-      "sha256": "62299253ddd509f96c102404383c97441f04f52dff42ebb1d515a3a6451af987",
-      "size": 11972
+      "sha256": "1213e95cc4fd37630a8e2a8096ef70da1781644cdb04a3f3cfdfded8a0a23b04",
+      "size": 12336
+    },
+    {
+      "path": "install/profile.mjs",
+      "sha256": "3958f0ba1fbde56f70978f6d7e491b14c6c3959925979918f67059731930e6a4",
+      "size": 12338
+    },
+    {
+      "path": "install/profile.ts",
+      "sha256": "9ba9f00158c550110e99ef6da1a3111fa2731ed2944f4a743f5432c845826ed4",
+      "size": 12247
     },
     {
       "path": "node_modules/jsonc-parser/CHANGELOG.md",
@@ -306,8 +321,8 @@
     },
     {
       "path": "server.ts",
-      "sha256": "f870a6917730e061d4148a7c71d3ac6fc58157fd2e3f649cc8c13f8c17a8857a",
-      "size": 22988
+      "sha256": "95d12f5954e4927260bdcc5c2b968bb1dee2af29240b3aba0f9cee58d822be0f",
+      "size": 21904
     },
     {
       "path": "src/action-matcher.ts",
@@ -346,8 +361,8 @@
     },
     {
       "path": "src/recall-binding.ts",
-      "sha256": "2e7f1ac8ecbfea7cb6d4f84f11e189fedd5df8b284a00bea19a6d8d32854de2a",
-      "size": 4198
+      "sha256": "fe3d467807f6b9a5412595a9266e43349e445fc181affe488b06a5a48fda734f",
+      "size": 5883
     },
     {
       "path": "src/save-checkpoint.ts",

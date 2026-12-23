@@ -207,10 +207,10 @@ def endpoint(nonce, observations):
 
 def main():
     require(sys.platform == "darwin" and platform.machine() == "arm64"
-            and platform.mac_ver()[0].split(".")[0] == "26"
+            and platform.mac_ver()[0].split(".")[0] == "15"
             and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.geteuid() != 0,
-            "requires a disposable GitHub-hosted macOS 26 arm64 runner")
+            "requires a disposable GitHub-hosted macOS 15 arm64 runner")
     import pwd
 
     require(len(sys.argv) == 3 and sys.flags.isolated, "use venv Python -I SCRIPT /root/host/opencode /root/probe")

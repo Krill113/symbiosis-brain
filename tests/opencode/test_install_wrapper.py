@@ -68,6 +68,35 @@ def test_wrapper_sends_stdin_json_and_no_secrets_in_arguments(tmp_path, monkeypa
     assert str(vault) not in " ".join(command)
 
 
+def test_mac_setup_offers_manual_mcp_and_skills_without_touching_config(tmp_path, monkeypatch, capsys):
+    artifact, skills = _make_artifact(tmp_path)
+    vault = tmp_path / "My заметки"
+    vault.mkdir()
+    config = tmp_path / "config"
+    # Model the venv symlink without requiring Windows symlink privileges.
+    python = tmp_path / "venv" / "bin" / "python"
+    resolve = type(python).resolve
+    monkeypatch.setattr(type(python), "resolve", lambda p, *a, **kw:
+                        tmp_path / "base-python" if p == python else resolve(p, *a, **kw))
+    monkeypatch.setattr(install.sys, "executable", str(python))
+    monkeypatch.setattr(install.sys, "platform", "darwin")
+    monkeypatch.setattr(install, "_resources", lambda: (artifact, skills))
+    args = argparse.Namespace(vault=str(vault), config_dir=str(config), node="missing-node", repair=False)
+    assert install.cmd_setup(args) == 2
+    output = capsys.readouterr()
+    assert not config.exists()
+    assert "manual" in output.err and "brain_status" in output.err
+    fragment = json.loads(output.out)
+    server = fragment["mcp"]["symbiosis-brain"]
+    assert server["type"] == "local" and server["enabled"] is True
+    assert server["command"][0] == str(python)
+    assert server["command"][-3:] == ["serve", "--vault", str(vault.resolve())]
+    assert fragment["skills"] == {"paths": [str(skills.resolve())]}
+    args.repair = True
+    assert install.cmd_setup(args) == 2
+    assert not capsys.readouterr().out and not config.exists()
+
+
 def test_old_node_is_rejected_without_launching_artifact(tmp_path, monkeypatch, capsys):
     artifact, skills = _make_artifact(tmp_path)
     monkeypatch.setattr(install, "_resources", lambda: (artifact, skills))

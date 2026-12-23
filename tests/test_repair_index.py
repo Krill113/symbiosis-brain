@@ -54,6 +54,47 @@ def test_repair_embeds_only_missing(engine, monkeypatch):
     assert sum(len(c) for c in calls) == 1  # exactly one text embedded
 
 
+def test_offline_bom_repair_refreshes_even_a_present_vector(engine, tmp_vault, monkeypatch):
+    storage, search = engine
+    sync = VaultSync(tmp_vault, storage)
+    path = 'wiki/n0.md'
+    original = b'\xef\xbb\xbf---\r\ntitle: Fixed\r\nscope: sample\r\ngist: Short\r\n---\r\nBody [[n1]]\r\n'
+    file = tmp_vault / path
+    file.write_bytes(original)
+    sync.sync_one(path)
+    # Simulate the old reader with the real matching content hash and a stale vector.
+    storage._conn.execute("UPDATE notes SET title='Untitled', scope='global', content=?, frontmatter='{}' WHERE path=?",
+                          (file.read_text(encoding='utf-8').strip(), path))
+    storage._conn.commit()
+    stamp = storage.get_note(path)['updated_at']
+    assert not sync.sync_all().updated
+    assert not search.has_index_delta()
+    calls = []
+
+    def embed(texts):
+        calls.extend(texts)
+        return [[0.3] * 384 for _ in texts]
+
+    monkeypatch.setattr('symbiosis_brain.search._embed', embed)
+    from scripts.repair_bom_index import repair
+    repair(sync, search, path)
+    note = storage.get_note(path)
+    assert (note['scope'], note['frontmatter']['gist'], note['updated_at']) == ('sample', 'Short', stamp)
+    assert len(calls) == 1 and calls[0].endswith('Fixed\nBody [[n1]]')
+    assert _counts(storage) == (3, 3)
+    assert file.read_bytes() == original
+    with pytest.raises(ValueError):
+        repair(sync, search, 'wiki/n1.md')
+    file.write_bytes(b'---\nwritten_by: editor\n---\n' + original)
+    with pytest.raises(ValueError):
+        repair(sync, search, path)
+    file.write_bytes(b'\xef\xbb\xbf---\nwritten_by: editor\n---\n' + original)
+    sync.sync_one(path)
+    with pytest.raises(ValueError):
+        repair(sync, search, path)
+    assert len(calls) == 1
+
+
 def test_repair_deletes_orphan_vec_rows(engine):
     storage, search = engine
     storage._conn.execute("DELETE FROM notes WHERE path='wiki/n2.md'")

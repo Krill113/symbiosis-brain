@@ -548,6 +548,8 @@ async def test_arg_to_fm_covers_every_frontmatter_argument(initialized_server):
     assert server_mod.ARG_TO_FM == {
         "note_type": "type", "scope": "scope", "tags": "tags",
         "gist": "gist", "valid_from": "valid_from", "valid_to": "valid_to",
+        "project_role": "role", "umbrella": "umbrella",
+        "dependencies": "dependencies", "dependents": "dependents",
     }
     assert server_mod.NON_ERASABLE == ("note_type", "scope")
 

@@ -21,10 +21,12 @@ swallow everything. Telemetry may cost a log line, never a recall.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -125,6 +127,7 @@ class LogContext:
     tool: str | None = None
     client: str | None = None
     started_at: float | None = None  # epoch seconds, for e2e_ms
+    receipt: list[int] | None = None  # caller-owned, populated only for committed MCP searches
 
 
 # --- process-wide state (§2.4 п. 4) -----------------------------------------
@@ -303,7 +306,7 @@ def skipped_count() -> int:
 
 def record(ctx: LogContext, *, query: str, scope: str | None, mode: str | None,
            fts_mode: str | None, hits: list[dict], latency_ms: int,
-           vec_enabled: bool, dedup_dropped: int = 0) -> None:
+           vec_enabled: bool, dedup_dropped: int = 0, model_id: str | None = None) -> None:
     """One surfaced result set. Never raises.
 
     `hits` is the list the AGENT saw, not the raw pool (§2.9): rank is the
@@ -319,7 +322,7 @@ def record(ctx: LogContext, *, query: str, scope: str | None, mode: str | None,
         ctx,
         query=query, scope=scope, mode=mode, fts_mode=fts_mode,
         n_returned=len(hits or []), dedup_dropped=dedup_dropped,
-        vec_enabled=vec_enabled, latency_ms=latency_ms, hits=_hit_rows(hits),
+        vec_enabled=vec_enabled, latency_ms=latency_ms, hits=_hit_rows(hits), model_id=model_id,
     )
 
 
@@ -512,7 +515,7 @@ def _rollback(conn: sqlite3.Connection) -> None:
 
 
 def _write_event(ctx: LogContext, *, query, scope, mode, fts_mode, n_returned,
-                 dedup_dropped, vec_enabled, latency_ms, hits) -> None:
+                 dedup_dropped, vec_enabled, latency_ms, hits, model_id=None) -> None:
     """One event + its hits + (when non-empty) the skip delta, in ONE short
     BEGIN IMMEDIATE transaction (§2.4 п. 2, п. 4-а). Never raises."""
     global _skipped_pending
@@ -546,6 +549,19 @@ def _write_event(ctx: LogContext, *, query, scope, mode, fts_mode, n_returned,
             conn.execute("BEGIN IMMEDIATE")
             try:
                 event_id = conn.execute(_INSERT_EVENT, params).lastrowid
+                if ctx.source == "mcp_search":
+                    # Sidecar works with existing v2 databases, including older rotators
+                    # which do not enable SQLite foreign keys.
+                    conn.execute("""CREATE TABLE IF NOT EXISTS retrieval_search (
+                        event_id INTEGER PRIMARY KEY, model_id TEXT, laya_model TEXT,
+                        scores TEXT, suggested_position INTEGER, elapsed_ms INTEGER
+                    )""")
+                    conn.execute("""CREATE TRIGGER IF NOT EXISTS delete_retrieval_search
+                        AFTER DELETE ON retrieval_event BEGIN
+                            DELETE FROM retrieval_search WHERE event_id=OLD.id;
+                        END""")
+                    conn.execute("INSERT INTO retrieval_search(event_id,model_id) VALUES (?,?)",
+                                 (event_id, model_id))
                 for rank, note_path, score, in_both in hits:
                     conn.execute(_INSERT_HIT, (event_id, rank, note_path, score, in_both))
                 pending = _skipped_pending
@@ -557,6 +573,8 @@ def _write_event(ctx: LogContext, *, query, scope, mode, fts_mode, n_returned,
                 raise
             if pending:
                 _skipped_pending -= pending      # only after a successful COMMIT
+            if ctx.source == "mcp_search" and ctx.receipt is not None:
+                ctx.receipt.append(event_id)
             return
         except sqlite3.OperationalError as exc:
             if _is_busy(exc):
@@ -630,3 +648,80 @@ def rotate(db_path: Path, *, days: int = RETENTION_DAYS) -> int:
                 conn.close()
             except Exception:
                 pass
+
+
+def record_advice(db_path: Path, event_id: int, *, model_id: str, scores: list[float],
+                  position: int, elapsed_ms: int) -> None:
+    """Attach scores in original order. Never recreate an expired search or block recall."""
+    if not is_enabled():
+        return
+    try:
+        uri = db_path.resolve().as_uri() + '?mode=rw'
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.05, isolation_level=None)) as db:
+            db.execute('PRAGMA wal_autocheckpoint=0')
+            db.execute('''UPDATE retrieval_search
+                          SET laya_model=?, scores=?, suggested_position=?, elapsed_ms=?
+                          WHERE event_id=? AND scores IS NULL''',
+                       (model_id, json.dumps(scores, allow_nan=False), position, elapsed_ms, event_id))
+    except (OSError, sqlite3.Error, ValueError):
+        logger.debug('retrieval log: could not attach advice')
+
+
+def stats(db_path: Path) -> dict:
+    """Local read-only MCP aggregates. Never export query, path, client or session fields."""
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        db.execute('BEGIN')
+        tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        empty = dict(used=0, stale=0, wrong=0)
+        buckets = {name: dict(searches=0, rated=0, ratings=0, feedback=empty.copy())
+                   for name in ('E5', 'Granite', 'other', 'unknown')}
+        result = dict(searches=0, advised=0, changed_first=0, mean_advice_ms=None,
+                      feedback=empty.copy(), suggestion_feedback=empty.copy(), by_model=buckets)
+        if 'retrieval_event' not in tables:
+            return result
+        if 'retrieval_search' in tables:
+            result['advised'], result['changed_first'], result['mean_advice_ms'] = db.execute(
+                '''SELECT count(*), count(*) FILTER (WHERE suggested_position > 1), avg(elapsed_ms)
+                   FROM retrieval_search WHERE suggested_position IS NOT NULL'''
+            ).fetchone()
+        # Both extensions are lazy. Keep legacy searches and unlabeled events in the
+        # denominator; count a search once even when several of its hits were rated.
+        searches = ('retrieval_search' if 'retrieval_search' in tables else
+                    '(SELECT NULL AS event_id, NULL AS model_id, NULL AS suggested_position)')
+        ratings = ('retrieval_feedback' if 'retrieval_feedback' in tables else
+                   '(SELECT NULL AS event_id, NULL AS rank, NULL AS outcome)')
+        rows = db.execute(f'''
+            SELECT CASE
+                WHEN s.model_id IS NULL OR trim(s.model_id)='' THEN 'unknown'
+                WHEN s.model_id IN ('intfloat/multilingual-e5-small-int8',
+                                    'intfloat/multilingual-e5-small', 'intfloat/multilingual-e5-large') THEN 'E5'
+                WHEN s.model_id IN ('ibm-granite/granite-embedding-97m-multilingual-r2-int8',
+                                    'ibm-granite/granite-embedding-97m-multilingual-r2') THEN 'Granite'
+                ELSE 'other' END AS bucket,
+                count(DISTINCT e.id), count(DISTINCT f.event_id),
+                count(*) FILTER (WHERE f.outcome='used'),
+                count(*) FILTER (WHERE f.outcome='stale'),
+                count(*) FILTER (WHERE f.outcome='wrong'),
+                count(*) FILTER (WHERE f.outcome='used' AND f.rank+1=s.suggested_position),
+                count(*) FILTER (WHERE f.outcome='stale' AND f.rank+1=s.suggested_position),
+                count(*) FILTER (WHERE f.outcome='wrong' AND f.rank+1=s.suggested_position)
+            FROM retrieval_event e LEFT JOIN {searches} s ON s.event_id=e.id
+            LEFT JOIN {ratings} f ON f.event_id=e.id AND f.outcome IN ('used','stale','wrong')
+            WHERE e.source='mcp_search' GROUP BY bucket''')
+        for name, count, rated, *values in rows:
+            bucket = buckets[name]
+            bucket.update(searches=count, rated=rated, ratings=sum(values[:3]))
+            result['searches'] += count
+            for outcome, total, suggested in zip(empty, values[:3], values[3:], strict=True):
+                bucket['feedback'][outcome] = total
+                result['feedback'][outcome] += total
+                result['suggestion_feedback'][outcome] += suggested
+        return result
+
+
+if __name__ == '__main__':
+    import argparse
+
+    parser = argparse.ArgumentParser(description='Export anonymous aggregate retrieval statistics')
+    parser.add_argument('database', type=Path)
+    print(json.dumps(stats(parser.parse_args().database)))

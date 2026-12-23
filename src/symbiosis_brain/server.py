@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
 
 from symbiosis_brain import provenance
-from symbiosis_brain import retrieval_log
+from symbiosis_brain import feedback, retrieval_log
 from symbiosis_brain.graph import GraphTraverser
 from symbiosis_brain.search import (
     FTS_MODE_ANY,
@@ -30,7 +31,8 @@ from symbiosis_brain.search import (
 from symbiosis_brain.storage import Storage, vector_drift
 from symbiosis_brain.sync import SyncResult, VaultSync
 from symbiosis_brain.temporal import TemporalManager
-from symbiosis_brain.markdown_parser import parse_note, render_note, merge_frontmatter
+from symbiosis_brain.markdown_parser import parse_note, render_note, merge_frontmatter, load_frontmatter
+from symbiosis_brain.sections import frontmatter_span, reject_nested_bom_header
 from symbiosis_brain.lint import VaultLinter
 from symbiosis_brain.atomic_write import atomic_write_text
 from symbiosis_brain.write_lock import NoteLockReleaseError, note_write_lock
@@ -360,7 +362,7 @@ def _stamp_append(raw: bytes, span: tuple[int, int, int] | None, stamp: str,
     else:
         original += f"written_by: {quoted}" + eol
     text = (raw[:start] + original.encode("utf-8") + raw[end:]).decode("utf-8")
-    if frontmatter.loads(text).metadata != {**previous_metadata, "written_by": stamp}:
+    if load_frontmatter(text).metadata != {**previous_metadata, "written_by": stamp}:
         raise ValueError("cannot update written_by without changing other metadata")
     return text
 
@@ -648,9 +650,20 @@ def _dedup_line(*, title: str, gist: str, self_path: str) -> str:
         return ""
 
 
+_PROJECT_FIELDS = {
+    "umbrella": {"type": "string", "description": "Parent scope. Omit = preserve, empty = clear."},
+    "project_role": {"type": "string", "enum": ["standalone", "shared-library", "consumer", ""],
+                     "description": "Sets card role; role argument is writer provenance. Omit = preserve, empty = clear."},
+    "dependencies": {"type": "array", "items": {"type": "string"},
+                     "description": "Scopes this project uses. Omit = preserve, [] = clear."},
+    "dependents": {"type": "array", "items": {"type": "string"},
+                   "description": "Scopes using this project. Omit = preserve, [] = clear."},
+}
+
+
 @app.list_tools()
 async def list_tools() -> list[Tool]:
-    return [
+    tools = [
         Tool(name="brain_search", description="Search knowledge by meaning (hybrid: semantic + keyword). Returns most relevant notes.", inputSchema={
             "type": "object",
             "properties": {
@@ -683,11 +696,12 @@ async def list_tools() -> list[Tool]:
             "properties": {
                 "model": {"type": "string", "description": "Your exact model ID as stated in your system prompt. Adapters may overwrite it; omitted = unknown."},
                 "role": {"type": "string"},
+                **_PROJECT_FIELDS,
                 "path": {"type": "string", "description": "Relative path (e.g. 'wiki/dapper-patterns.md')"},
                 "mode": {"type": "string", "enum": ["create", "replace"], "default": "create"},
                 "expected_revision": {"type": "string", "description": "SHA-256 of exact note bytes; required only for replace."},
                 "title": {"type": "string"},
-                "body": {"type": "string", "description": "Markdown body. Use [[wiki links]] for connections."},
+                "body": {"type": "string", "description": "Markdown body only, no YAML frontmatter. Use [[wiki links]] for connections."},
                 "note_type": {"type": "string", "enum": ["project", "wiki", "research", "decision", "user", "pattern", "mistake", "feedback", "reference"], "default": "wiki"},
                 "scope": {"type": "string", "default": "global"},
                 "tags": {"type": "array", "items": {"type": "string"}},
@@ -717,6 +731,7 @@ async def list_tools() -> list[Tool]:
             "properties": {
                 "model": {"type": "string", "description": "Your exact model ID as stated in your system prompt. Adapters may overwrite it; omitted = unknown."},
                 "role": {"type": "string"},
+                **_PROJECT_FIELDS,
                 "path": {"type": "string", "description": "Relative path in vault"},
                 "anchor": {"type": "string", "description": "Exact substring to replace. Must be unique in the body. May span multiple lines. Never matches inside frontmatter."},
                 "replacement": {"type": "string", "description": "New content. Empty string deletes the anchor."},
@@ -879,6 +894,11 @@ async def list_tools() -> list[Tool]:
             },
         ),
     ]
+    if feedback.enabled():
+        for tool in tools:
+            if tool.name in feedback.TOOLS:
+                tool.inputSchema['properties']['feedback'] = feedback.SCHEMA.copy()
+    return tools
 
 
 # --- brain_write: frontmatter merge (I-13, §3.5) -----------------------------
@@ -897,6 +917,10 @@ ARG_TO_FM = {
     "gist": "gist",
     "valid_from": "valid_from",
     "valid_to": "valid_to",
+    "umbrella": "umbrella",
+    "project_role": "role",
+    "dependencies": "dependencies",
+    "dependents": "dependents",
 }
 # render_note always prints `type`/`scope` and needs a string, so neither can be
 # erased: an empty argument means "not passed" -> the file's value, then the default.
@@ -907,6 +931,35 @@ NON_ERASABLE = ("note_type", "scope")
 EMPTY_VALUES = (None, "", [], {})
 
 
+def _guard_body(body: str, previous: str = "") -> None:
+    """Block newly introduced note headers, not thematic breaks or legacy text."""
+    leading = body.lstrip()
+    if not leading.startswith(("---", chr(0xfeff) + "---")):
+        return
+    raw = leading.replace("\r\n", "\n").encode("utf-8")
+    try:
+        span = frontmatter_span(raw)
+    except ValueError:  # A single Markdown separator.
+        return
+    if not span:
+        return
+    start, end, after = span
+    header = raw[:after].decode("utf-8").rstrip("\r\n")
+    if (previous.lstrip().replace("\r\n", "\n") + "\n").startswith(header + "\n"):
+        return
+    if not leading.startswith(chr(0xfeff)):
+        try:
+            fields = yaml.safe_load(raw[start:end])
+        except (yaml.YAMLError, ValueError, RecursionError):
+            return
+        if not isinstance(fields, dict) or not fields.keys() & {"title", "written_by", *ARG_TO_FM.values()}:
+            return
+    raise _GuardedWriteExit(
+        "Error: nested frontmatter. Send Markdown only; pass metadata as tool arguments "
+        "(note_type, scope, umbrella, project_role, dependencies, dependents). Fence YAML examples."
+    )
+
+
 @app.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     try:
@@ -915,14 +968,67 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         return [TextContent(type="text", text=str(exc))]
 
 
+def _search_preview(note: dict, query: str) -> str:
+    """Window an already selected note; never change the search or its gist."""
+    body = note["content"]
+    if len(body) <= 500:
+        return body
+    prefix = body[:500] + "..."
+    terms = [word for word in re.findall(r"[^\W_]{4,}", query.lower())
+             if word not in {"какой", "какая", "какие", "почему", "когда", "what", "when", "where", "which"}]
+    if not terms:
+        return prefix
+    # Restrict the optional FTS lookup to this exact result, even across a concurrent update.
+    match = 'content : (' + ' OR '.join(f'"{word}"' for word in terms[:32]) + ')'
+    try:
+        row = _storage._conn.execute("""
+            SELECT snippet(notes_fts, 1, '', '', '', 48) FROM notes_fts
+            WHERE notes_fts MATCH ? AND rowid = (
+                SELECT rowid FROM notes WHERE path=? AND scope=? AND content=?
+            )
+        """, (match, note["path"], note["scope"], body)).fetchone()
+    except sqlite3.Error:
+        logger.debug("Preview window unavailable", exc_info=True)
+        return prefix
+    if not row or not row[0] or len(row[0]) > 500:
+        return prefix
+    start = body.find(row[0])
+    if start < 0:
+        return prefix
+    # Surface a later marker alongside the match, not as a ruling on its meaning.
+    later = None
+    for marker in re.finditer(
+        r"(?im)^[ \t#>*-]*(?:поправка|уточнение|исправление|отменено|заменено|clarification|correction|superseded)\b", body
+    ):
+        if marker.start() >= start + len(row[0]):
+            if later is not None:
+                # Several amendments: don't guess which one governs this match.
+                return "> Multiple corrections; check the full note.\n…" + body[start:start + 500] + "…"
+            later = marker.start()
+    if later is None and start + len(row[0]) <= 500:
+        return prefix
+    window = body[start:start + 500]
+    if later is not None and later >= start + 250:
+        window = window[:250] + "…\n…" + body[later:later + 250]
+    return "> Excerpt only; check the full note for corrections.\n…" + window + "…"
+
+
 async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
     if _ready is not None and not _ready.is_set():
         await _ready.wait()
     if _storage is None:
         return [TextContent(type="text", text="Error: server not initialized. Call _init() first.")]
 
+    if name in feedback.TOOLS and 'feedback' in arguments:
+        arguments = arguments.copy()
+        feedback.record(_storage.db_path, arguments.pop('feedback'))
+
     if name == "brain_search":
         mode = arguments.get("mode", "preview")
+        ctx = _log_ctx('mcp_search')
+        receipt = []
+        if ctx is not None:
+            ctx = replace(ctx, receipt=receipt)
         results = _search.search(
             query=arguments["query"],
             scope=arguments.get("scope"),
@@ -937,8 +1043,27 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
             # what someone searching their own memory needs to see. The hook
             # paths, which nobody asked, exclude them.
             include_closed=True,
-            log_ctx=_log_ctx("mcp_search"),
+            log_ctx=ctx,
         )
+        event_id = receipt[0] if receipt else None
+        labels = [''] * len(results)
+        suffix = ''
+        if results:
+            if event_id is not None and feedback.enabled():
+                labels = [feedback.label(_storage.db_path, event_id, i, hit['path'])
+                          for i, hit in enumerate(results)]
+            try:
+                from symbiosis_brain import advisory
+                from symbiosis_brain.search import _extract_fallback_gist
+                candidates = results[:5]
+                if mode != 'gist':
+                    candidates = [dict(hit, gist=(hit.get('frontmatter') or {}).get('gist')
+                                       or _extract_fallback_gist(hit['content'])) for hit in candidates]
+                suggestion = advisory.advise(arguments['query'], candidates, db_path=_storage.db_path, event_id=event_id)
+                if suggestion and 1 <= suggestion <= len(results):
+                    suffix += f'\nLaya: consider #{suggestion}. Verify applicability; original order retained.'
+            except Exception:
+                logger.debug('Optional search advice unavailable', exc_info=True)
         output_parts = []
         if mode == "gist":
             # Compact line-per-hit format
@@ -947,23 +1072,21 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
                 return [TextContent(type="text", text="")]
             header = f"[memory: {len(results)} hits, scope={scope_label}]"
             lines = [header]
-            for note in results:
+            for note, label in zip(results, labels):
                 gist = note.get("gist", "")
-                lines.append(f"- {note['path']} — {gist}")
-            return [TextContent(type="text", text="\n".join(lines))]
-        # preview mode — legacy formatting
-        for note in results:
+                lines.append(f"- {note['path']} — {gist}{label}")
+            return [TextContent(type="text", text="\n".join(lines) + suffix)]
+        # Only explicit MCP previews may expose matching body text.
+        for note, label in zip(results, labels):
             warning = _temporal.staleness_warning(note)
-            header = f"### {note['title']} ({note['path']})"
+            header = f"### {note['title']} ({note['path']}){label}"
             if warning:
                 header += f"\n> {warning}"
-            snippet = note["content"][:500]
-            if len(note["content"]) > 500:
-                snippet += "..."
+            snippet = _search_preview(note, arguments["query"])
             output_parts.append(f"{header}\n\n{snippet}")
         if not output_parts:
             return [TextContent(type="text", text="No results found.")]
-        return [TextContent(type="text", text="\n\n---\n\n".join(output_parts))]
+        return [TextContent(type="text", text="\n\n---\n\n".join(output_parts) + suffix)]
 
     elif name == "brain_read":
         _read_t0 = time.perf_counter()
@@ -1022,8 +1145,8 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
         # merge_frontmatter drops it). Either half alone leaves `valid_from: ""` in
         # the file or resurrects the old value.
         extra_fm = {
-            k: arguments[k]
-            for k in ("gist", "valid_from", "valid_to")
+            ARG_TO_FM[k]: arguments[k]
+            for k in ("gist", "valid_from", "valid_to", *_PROJECT_FIELDS)
             if k in arguments and arguments[k] not in EMPTY_VALUES
         }
         # Provenance stamp (I-12, §3.2): an ordinary frontmatter key riding in
@@ -1058,8 +1181,11 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
                 if is_new and mode == "replace":
                     return [TextContent(type="text", text="Error: note not found for replace")]
                 preserved = {}
+                preserved_bom = False
                 if not is_new:
                     raw = file_path.read_bytes()
+                    reject_nested_bom_header(raw)
+                    preserved_bom = raw.startswith(b'\xef\xbb\xbf') and frontmatter_span(raw) is not None
                     if note_revision(raw) != revision:
                         return [TextContent(type="text", text="Error: WRITE_REVISION_CONFLICT: note changed")]
                     old = raw.decode("utf-8")
@@ -1068,9 +1194,11 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
                         line.rstrip() == "---" for line in lines[1:]
                     ):
                         raise ValueError("unclosed frontmatter")
-                    preserved = merge_frontmatter(frontmatter.loads(old).metadata, incoming)
+                    old_post = load_frontmatter(old)
+                    preserved = merge_frontmatter(old_post.metadata, incoming)
             except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
                 return [TextContent(type="text", text=f"Error: unreadable note or unparsable frontmatter ({type(e).__name__})")]
+            _guard_body(arguments["body"], "" if is_new else old_post.content)
             md_content = render_note(
                 title=arguments["title"],
                 body=arguments["body"],
@@ -1082,10 +1210,12 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
                 extra_frontmatter=extra_fm,   # never empty: it carries written_by
                 preserved=preserved or None,
             )
+            if preserved_bom:
+                md_content = chr(0xfeff) + md_content
             try:
                 warnings = validate_note(
                     path=rel_path, title=arguments["title"], body=arguments["body"],
-                    frontmatter=frontmatter.loads(md_content).metadata,
+                    frontmatter=load_frontmatter(md_content).metadata,
                     storage=_storage, vault_path=_vault_path, require_gist=True,
                     tool_name="brain_write",
                 )
@@ -1116,7 +1246,7 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
 
     elif name == "brain_append":
         from symbiosis_brain.sections import (
-            frontmatter_span, insert_section_block,
+            insert_section_block,
             SectionNotFoundError,
             SectionAmbiguousError,
         )
@@ -1156,9 +1286,10 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
             if offset and note_revision(raw) != expected_revision:
                 return [TextContent(type="text", text="Error: WRITE_REVISION_CONFLICT: note changed")]
             try:
+                reject_nested_bom_header(raw)
                 span = frontmatter_span(raw)
                 body_offset = span[2] if span else 0
-                post = frontmatter.loads(raw.decode("utf-8"))
+                post = load_frontmatter(raw.decode("utf-8"))
             except (ValueError, TypeError, yaml.YAMLError):
                 return [TextContent(type="text", text="Error: unparsable note")]
 
@@ -1180,6 +1311,7 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
             except (ValueError, TypeError, yaml.YAMLError, SectionNotFoundError, SectionAmbiguousError) as e:
                 return [TextContent(type="text", text=f"Error: {e}")]
 
+            _guard_body(new_body, post.content)
             if new_links_introduced(post.content, new_body):
                 try:
                     validate_note(
@@ -1231,7 +1363,7 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
             return [TextContent(type="text", text=(
                 "Error: nothing to patch — pass anchor+replacement to edit the "
                 "body, or at least one field (title, note_type, scope, tags, "
-                "gist, valid_from, valid_to), or both"))]
+                "gist, valid_from, valid_to, umbrella, project_role, dependencies, dependents), or both"))]
         if ("anchor" in arguments) != ("replacement" in arguments):
             return [TextContent(type="text", text=(
                 "Error: anchor and replacement go together — one without the "
@@ -1244,11 +1376,12 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
             try:
                 rel_path, file_path = managed_note_path(_vault_path, rel_path)
                 raw = file_path.read_text(encoding="utf-8")
+                reject_nested_bom_header(raw.encode("utf-8"))
             except FileNotFoundError:
                 return [TextContent(type="text", text=f"Error: note not found: {rel_path}")]
             except (OSError, ValueError) as e:
                 return [TextContent(type="text", text=f"Error: {e}")]
-            post = frontmatter.loads(raw)
+            post = load_frontmatter(raw)
             previous_title = str(post.metadata.get("title") or "")
             new_body = post.content
             if has_body_edit:
@@ -1278,6 +1411,7 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
                 else:
                     post.metadata[key] = value
 
+            _guard_body(new_body, post.content)
             if new_links_introduced(post.content, new_body):
                 try:
                     validate_note(
@@ -1301,6 +1435,13 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
                 app, model=arguments.get("model"), role=arguments.get("role"),
             )
             new_text = frontmatter.dumps(post) + "\n"
+            if raw.startswith(chr(0xfeff)):
+                try:
+                    bom_frontmatter = frontmatter_span(raw.encode("utf-8")) is not None
+                except ValueError:
+                    bom_frontmatter = False
+                if bom_frontmatter:
+                    new_text = chr(0xfeff) + new_text
             canonical = rel_path.removesuffix(".md")
             broken_before = _storage.count_broken_outgoing(canonical)
             publication.path = rel_path

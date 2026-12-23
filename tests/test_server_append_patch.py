@@ -27,6 +27,173 @@ async def _call(name: str, args: dict) -> str:
     return result[0].text
 
 
+@pytest.mark.asyncio
+async def test_bom_append_and_patch_preserve_metadata(initialized_server, tmp_vault_with_taxonomy):
+    path = tmp_vault_with_taxonomy / 'wiki' / 'bom.md'
+    original = b'\xef\xbb\xbf---\r\ntitle: Original\r\nscope: global\r\ncustom: keep\r\n---\r\n# Log\r\n\r\nold text\r\n'
+    path.write_bytes(original)
+    msg = await _call('brain_append', {'path': 'wiki/bom.md', 'section': 'Log', 'content': 'new text'})
+    assert 'Appended' in msg
+    after_append = path.read_bytes()
+    assert after_append.startswith(b'\xef\xbb\xbf---\r\n')
+    assert b'custom: keep\r\n' in after_append and b'new text' in after_append
+    msg = await _call('brain_patch', {'path': 'wiki/bom.md', 'anchor': 'old text', 'replacement': 'changed text'})
+    assert 'Patched' in msg
+    after_patch = path.read_bytes()
+    assert after_patch.startswith(b'\xef\xbb\xbf---')
+    from symbiosis_brain.markdown_parser import parse_note
+    parsed = parse_note(after_patch.decode('utf-8'))
+    assert parsed['title'] == 'Original' and parsed['extra']['custom'] == 'keep'
+    assert 'changed text' in parsed['body']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('padding', [b'', b'\r\n\r\n'])
+async def test_double_header_mutations_are_rejected(initialized_server, tmp_vault_with_taxonomy, padding):
+    path = tmp_vault_with_taxonomy / 'wiki' / 'double.md'
+    original = b'---\nwritten_by: test\n---\n' + padding + b'\xef\xbb\xbf---\ntitle: Old\nscope: project\n---\n# Log\nbody\n'
+    path.write_bytes(original)
+    from symbiosis_brain.note_io import note_revision
+    for tool, args in [
+        ('brain_append', {'target': 'eof', 'content': 'new'}),
+        ('brain_patch', {'anchor': 'body', 'replacement': 'changed'}),
+        ('brain_write', {'mode': 'replace', 'expected_revision': note_revision(original),
+                         'title': 'New', 'body': '# New', 'gist': 'replacement'}),
+    ]:
+        msg = await _call(tool, {'path': 'wiki/double.md', **args})
+        assert 'Error:' in msg
+        assert path.read_bytes() == original
+
+
+@pytest.mark.asyncio
+async def test_bom_explicit_replace_keeps_old_metadata(initialized_server, tmp_vault_with_taxonomy):
+    from symbiosis_brain.note_io import note_revision
+    from symbiosis_brain.markdown_parser import parse_note
+    path = tmp_vault_with_taxonomy / 'wiki' / 'replace-bom.md'
+    original = b'\xef\xbb\xbf---\ntitle: Old\nscope: global\ncustom: keep\n---\n# Old\n'
+    path.write_bytes(original)
+    msg = await _call('brain_write', {
+        'path': 'wiki/replace-bom.md', 'mode': 'replace',
+        'expected_revision': note_revision(original), 'title': 'New',
+        'body': '# New\n', 'gist': 'replacement note',
+    })
+    assert 'Saved' in msg
+    assert path.read_bytes().startswith(b'\xef\xbb\xbf---')
+    note = parse_note(path.read_text(encoding='utf-8'))
+    assert note['title'] == 'New' and note['extra']['custom'] == 'keep'
+
+
+@pytest.mark.asyncio
+async def test_patch_ordinary_thematic_break_and_fenced_header(initialized_server, tmp_vault_with_taxonomy):
+    path = tmp_vault_with_taxonomy / 'wiki' / 'example.md'
+    content = '# Example\n\n---\n\n```yaml\n---\nscope: example\n---\n```\n\nold body\n'
+    path.write_text(content, encoding='utf-8')
+    msg = await _call('brain_patch', {'path': 'wiki/example.md', 'anchor': 'old body', 'replacement': 'new body'})
+    assert 'Patched' in msg
+    assert 'scope: example' in path.read_text(encoding='utf-8')
+
+
+_CARD = {'path': 'alpha/alpha.md', 'title': 'Alpha', 'body': '## Purpose\n\nShared tooling',
+         'gist': 'Share tooling', 'scope': 'alpha', 'note_type': 'project'}
+_HEADER = '---\ntype: project\nscope: alpha\nrole: shared-library\n---\n'
+
+
+async def test_card_contract(initialized_server):
+    import json
+    import jsonschema
+    from symbiosis_brain.markdown_parser import load_frontmatter
+
+    fields = dict(umbrella='suite', project_role='shared-library', dependencies=['core'],
+                  dependents=['beta'], role='lead')
+    for tool in await server_mod.list_tools():
+        if tool.name in ('brain_write', 'brain_patch'):
+            schema = tool.inputSchema
+            assert fields.keys() <= schema['properties'].keys()
+            jsonschema.validate({**_CARD, **fields}, schema)
+            for invalid in [dict(dependencies='core'), dict(dependents=[1]), dict(project_role='lead'), dict(umbrella=1)]:
+                with pytest.raises(jsonschema.ValidationError):
+                    jsonschema.validate({**_CARD, **invalid}, schema)
+    assert 'Saved' in await _call('brain_write', {**_CARD, **fields})
+    path = {'path': _CARD['path']}
+
+    async def read():
+        page = json.loads(await _call('brain_read', {**path, 'view': 'raw'}))
+        note = load_frontmatter(page['text'])
+        assert note.content == _CARD['body']
+        return note.metadata, page['revision']
+
+    meta, revision = await read()
+    assert meta['role'] == 'shared-library' and 'lead' in meta['written_by']
+    assert meta['umbrella'] == 'suite' and meta['dependents'] == ['beta']
+    assert 'Patched' in await _call('brain_patch', {**path, 'dependents': ['gamma'], 'role': 'lead'})
+    replace = {**_CARD, 'mode': 'replace', 'expected_revision': revision, 'dependencies': [], 'umbrella': ''}
+    assert 'WRITE_REVISION_CONFLICT' in await _call('brain_write', replace)
+    meta, revision = await read()
+    assert meta['dependencies'] == ['core'] and meta['umbrella'] == 'suite'
+    assert meta['role'] == 'shared-library' and 'lead' in meta['written_by']
+    assert 'Saved' in await _call('brain_write', {**replace, 'expected_revision': revision})
+    meta, _ = await read()
+    assert meta['dependents'] == ['gamma'] and meta['role'] == 'shared-library'
+    assert 'dependencies' not in meta and 'umbrella' not in meta
+    assert 'Patched' in await _call('brain_patch', {**path, 'project_role': '', 'dependents': []})
+    meta, _ = await read()
+    assert 'role' not in meta and 'dependents' not in meta
+    assert 'Patched' in await _call('brain_patch', {**path, 'project_role': 'consumer', 'role': 'lead'})
+    meta, _ = await read()
+    assert meta['role'] == 'consumer' and 'lead' in meta['written_by']
+
+
+async def test_card_skill_example(initialized_server):
+    import ast
+    skill = Path(__file__).parents[1] / 'skills/brain-project-init/SKILL.md'
+    step = skill.read_text(encoding='utf-8').split('### Step 3:')[1].split('### Step 4:')[0]
+    call = ast.parse(step.split('```python\n')[1].split('```')[0]).body[0].value
+    args = {kw.arg: ast.literal_eval(kw.value) for kw in call.keywords}
+    assert call.func.id == 'brain_write' and args['project_role'] == 'standalone'
+    assert args['gist'] and '---' not in step
+    assert 'Saved' in await _call('brain_write', args)
+
+
+@pytest.mark.parametrize('operation', ['create', 'replace', 'patch', 'append', 'bom'])
+async def test_card_nested_header(initialized_server, tmp_vault_with_taxonomy, operation):
+    path = tmp_vault_with_taxonomy / _CARD['path']
+    original = b'---\r\ntitle: Old\r\ncustom: keep\r\n---\r\n'
+    if operation == 'patch':
+        original += b'old\r\n'
+    if operation not in ('create', 'bom'):
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(original)
+    body = '\n' + (chr(0xfeff) if operation == 'bom' else '') + _HEADER
+    if operation == 'patch':
+        msg = await _call('brain_patch', {'path': _CARD['path'], 'anchor': 'old', 'replacement': body})
+    elif operation == 'append':
+        msg = await _call('brain_append', {'path': _CARD['path'], 'target': 'eof', 'content': body})
+    else:
+        args = {**_CARD, 'body': body + 'Text'}
+        if operation == 'replace':
+            args.update(mode='replace', expected_revision=sha256(original).hexdigest())
+        msg = await _call('brain_write', args)
+    assert 'Error:' in msg and 'frontmatter' in msg and 'project_role' in msg
+    if operation in ('create', 'bom'):
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize('body', ['---\nText\n---\n', '---\nCost: 42\n---\n', '---\n', '```yaml\n' + _HEADER + '```'])
+async def test_card_markdown(initialized_server, body):
+    assert 'Saved' in await _call('brain_write', {**_CARD, 'body': body})
+
+
+async def test_card_legacy_header(initialized_server, tmp_vault_with_taxonomy):
+    path = tmp_vault_with_taxonomy / 'wiki/legacy.md'
+    path.write_text('---\ntitle: Old\n---\n' + _HEADER + 'old', encoding='utf-8')
+    args = {'path': 'wiki/legacy.md'}
+    assert 'Patched' in await _call('brain_patch', {**args, 'anchor': 'old', 'replacement': 'new'})
+    assert 'Appended' in await _call('brain_append', {**args, 'target': 'eof', 'content': 'more'})
+    assert _HEADER + 'new' in path.read_text(encoding='utf-8')
+
+
 @pytest.fixture
 async def seeded_backlog(initialized_server, tmp_vault_with_taxonomy: Path):
     """Write a realistic backlog note via brain_write, return its path."""

@@ -43,15 +43,14 @@ MCP, and Edit-tool paths.
 
 ## When to use
 
-NEVER call this directly. It is invoked by `brain-init` Step 3.1, Step 5,
-or Step 5 (migration / recovery branches). User-typed `/brain-project-init`
+NEVER call this directly. It is invoked by `brain-init` Step 3 (including shared folders), Step 3.1 or Step 5 (migration / recovery). User-typed `/brain-project-init`
 is allowed only for explicit re-onboarding.
 
 ## Inputs
 
 The invoking skill or user passes:
 - `scope` — required (already normalized).
-- `project_path` — required (CWD usually).
+- `project_path` — the verified project directory, never the shared root for a child task. For memory-only onboarding omit the path: use the same lock, card, taxonomy and sync, but skip Step 5 and report only the card. On lock contention check for the matching card instead of a marker; never overwrite a conflicting card.
 - `mode` — `full` (default) | `recovery` | `migration`.
 - `umbrella` — optional, pre-filled in recovery/migration.
 
@@ -84,71 +83,56 @@ Exit codes:
 
 **Busy path (exit 1):**
 - Wait 5 seconds: `sleep 5`.
-- Re-run `brain-cli scope-resolve "$PROJECT_PATH"`. If `source=marker_v1` now, another session finished — exit silently.
+- Memory-only: check the card and registry row for this scope; both must match to count as complete. With a folder, re-run `brain-cli scope-resolve "$PROJECT_PATH"` and check its marker matches this scope. If complete, return without writing.
 - Otherwise: tell the user "Параллельная сессия делает онбординг этого scope, ждём", then sleep 10 more, then re-check. After two failed waits — give up: emit one warning line and exit. Do not double-onboard.
 
 ### Step 2: Ask the user (mode=full only)
 
 Skip this step if `mode=recovery` (we already have answers in CLAUDE.md marker / dead vault history) or `mode=migration` (we're upgrading marker, content unchanged).
 
-> 🆕 Новый scope `<X>`. Расскажи коротко:
-> 1. Зачем этот проект, какая общая задумка?
-> 2. Это самостоятельный проект или член зонтика? (если зонтика — какого)
-> 3. Это shared-library (от вас зависят), consumer (вы зависите), или standalone?
-> 4. Если shared — какие siblings зависят? Если consumer — от чего зависите?
+**Shared folder:** Register the new activity yourself when permitted. Its absence from the registry is expected. Use the user's goal as the purpose, default to standalone with no known dependencies and go straight to Step 3. Example: “maintain my budget spreadsheet” is enough to register `home-budget`; no questions about project roles.
+
+**Other projects only:** Ask for missing information, in plain language. Start with the purpose. Ask about a parent project or dependencies only when they affect the work. Use known answers; never require the user to know Brain terminology.
 
 If user says "пропусти" / "потом" / "skip" / explicitly defers — switch to draft mode:
 - Whyless artifacts: `## Зачем\n\nTODO`.
-- Marker gets `status=draft`.
+- If using a folder, the marker gets `status=draft`.
 - Taxonomy row gets `<TODO: описание>` placeholder.
 
 ### Step 3: Create vault project card
 
 This is a create. On a conflict, inspect the existing note and only proceed if it is the intended one. Do not retry as replace.
 
-Use `brain_write`:
+Use `brain_write` with **Markdown body only**. Never put YAML frontmatter in the body.
+Example for a memory-only activity (substitute the actual scope, activity title or
+project name, and a one-line gist in the user's words):
 
 ```python
 brain_write(
-    path=f"{scope}/{scope}.md",
-    title=<project name from PROJECT_PATH basename>,
+    path="home-budget/home-budget.md",
+    title="Home budget",
+    gist="Maintain my monthly budget spreadsheet",
     note_type="project",
-    scope=scope,
+    scope="home-budget",
     tags=["bootstrap"],
-    body=<full body — see template below>,
+    project_role="standalone",
+    body="## Зачем\n\nMaintain my monthly budget spreadsheet.\n\n## Связи\n",
 )
 ```
 
-**Body template** (replace placeholders):
-
-```
----
-scope: <scope>
-umbrella: <umbrella or omit field>
-type: project
-title: <title>
-role: <standalone | shared-library | consumer>
-dependents: [<list>]
-dependencies: [<list>]
----
-
-## Зачем
-
-<answer to question 1, or TODO in draft mode>
-
-## Связи
-
-<built from answers 3-4: who depends on us, who we depend on>
-```
-
-Frontmatter notes:
-- `umbrella` field is omitted entirely (not empty string) when project is standalone.
-- `role` defaults to `standalone` when user gave no answer.
-- Empty arrays serialise as `[]`.
+Keep both headings. Use `TODO` for a draft purpose. Describe known relationships
+under `## Связи` and pass them as structured arguments: `umbrella` (parent scope),
+`dependencies` (scopes used) and `dependents` (scopes using this project). Omit
+unknown fields. Set `project_role` to `standalone` by default, `shared-library`
+or `consumer` as appropriate. It writes the card's `role`; the tool argument
+`role` identifies the writer only. For updates use `brain_patch`: omitted fields
+stay unchanged, an empty string or empty list clears the corresponding field.
 
 In `mode=recovery`: try `brain_search` for the same scope first. If a previous draft exists, merge `## Зачем` / `## Связи` instead of overwriting.
 
 ### Step 4: Append row to scope-taxonomy
+
+Register memory-only activities here too, so another chat can find them without a marker. After inserting or verifying the row, memory-only activities go directly to Step 6.
 
 **Native clients:** use the actual native file-edit capability for the targeted
 table insertion below; do not issue a fake `Edit` tool call. Claude Code keeps
@@ -157,12 +141,14 @@ the original Edit behavior.
 Read `vault/reference/scope-taxonomy.md`. Find the `## Whitelist` table. If a row already starts with `` | `<scope>` `` → leave it (idempotent, no duplicate). Otherwise, append a row matching the existing column layout:
 
 ```
-| `<scope>` | <kind> | <one-line description from answer 1> | [[<scope>/<scope>]] |
+| `<scope>` | <kind> | <one-line purpose> | [[<scope>/<scope>]] |
 ```
 
 `<kind>` defaults to `product`; use `umbrella-member` if `umbrella` is set, `umbrella` if this scope is itself a parent. Use Edit tool — DO NOT call `brain_write` (that creates new note). Insert the new row alphabetically, before the `## Антипаттерны` heading.
 
 ### Step 5: Append marker to <project>/CLAUDE.md
+
+For memory-only activities skip Step 5 entirely: no folder, no marker. Continue with sync and lock release.
 
 **Native clients:** use the actual native file-edit capability to read, create,
 or append the marker; do not issue a fake `Edit` tool call. Claude Code keeps the
@@ -203,6 +189,8 @@ uv run --directory <symbiosis-brain-tools-path> brain-cli release-onboard-lock "
 Always run this — even on errors. Use a `trap`-equivalent: wrap Steps 3-6 such that lock is released on any exit path.
 
 ### Step 8: Brief confirmation
+
+For memory-only onboarding confirm the card and scope, not a marker. Otherwise:
 
 Single line:
 > ✓ Scope `<scope>` зарегистрирован. Карточка [[<scope>/<scope>]], маркер в CLAUDE.md.

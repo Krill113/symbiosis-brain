@@ -99,7 +99,7 @@ check that one reaches my agent
 during a normal request.
 ```
 
-**Prefer to set it up yourself?** Pick your app: [Claude Code](https://github.com/Krill113/symbiosis-brain/blob/main/docs/claude-code-setup.md) · [OpenCode (Windows setup)](https://github.com/Krill113/symbiosis-brain/blob/main/opencode/README.md#install) · [Codex](https://github.com/Krill113/symbiosis-brain/blob/main/docs/codex-quickstart.md).
+**Prefer to set it up yourself?** Pick your app: [Claude Code](https://github.com/Krill113/symbiosis-brain/blob/main/docs/claude-code-setup.md) · [OpenCode (Windows setup)](https://github.com/Krill113/symbiosis-brain/blob/main/opencode/README.md#install) · [OpenCode (macOS manual setup)](https://github.com/Krill113/symbiosis-brain/blob/main/opencode/README.md#macos-manual-setup) · [Codex](https://github.com/Krill113/symbiosis-brain/blob/main/docs/codex-quickstart.md).
 
 <details>
 <summary>Using another app that supports MCP?</summary>
@@ -177,7 +177,7 @@ From **0.7.8** on, click **Update Brain** in the Windows tray when an update is 
 uvx --isolated --python 3.13 --no-config --default-index https://pypi.org/simple --from symbiosis-brain==0.7.8 symbiosis-brain update --bootstrap
 ```
 
-[Other installations and update results](https://github.com/Krill113/symbiosis-brain/blob/v0.7.10/docs/updating-brain.md)
+[Other installations and update results](https://github.com/Krill113/symbiosis-brain/blob/v0.8.0/docs/updating-brain.md)
 
 ## Further reading
 

@@ -7,9 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-import frontmatter
-
-from symbiosis_brain.markdown_parser import extract_wikilinks, parse_note
+from symbiosis_brain.markdown_parser import extract_wikilinks, load_frontmatter, parse_note
 from symbiosis_brain.scope_resolver import normalize_scope, parse_marker
 
 from .protocol import ContextBlock
@@ -140,7 +138,7 @@ def _valid_content(
 ) -> tuple[str, dict] | None:
     try:
         note = parse_note(content)
-        metadata = frontmatter.loads(content).metadata
+        metadata = load_frontmatter(content).metadata
     except Exception:
         if diagnostics is not None:
             diagnostics.append("bootstrap-note-invalid")

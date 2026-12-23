@@ -60,13 +60,11 @@ description: >
   Three modes: full (default), recovery (card lost), migration (marker version >= 2).""",
     "brain-recall": """name: brain-recall
 description: >
-  Search Symbiosis Brain for relevant context BEFORE acting. Trigger silently on these
-  signals: (a) before first Edit/Write in an unfamiliar file or scope; (b) before grep
-  across >3 files / a whole subtree; (c) when the user describes a bug or unexpected
-  behavior — recall similar fix history; (d) after any subagent error or contradicted
-  hypothesis — recall if this mistake is already documented; (e) before using an API
-  / library that hasn't appeared in this session yet. Don't ask "should I check?" —
-  just check. Report only when something relevant was found.""",
+  Use when the user refers to past work or a significant choice could depend on
+  past decisions, corrections or dependencies, including across projects. Also
+  before the first Edit/Write in a new file or scope, grep across >3 files or a
+  subtree, or first use of an API/library this session; on bugs or unexpected
+  behavior, subagent errors or contradicted hypotheses. Trigger silently.""",
     "brain-save": """name: brain-save
 description: >
   Save knowledge to Symbiosis Brain with quality gates and deduplication. Use when you've
@@ -199,6 +197,33 @@ def _between(text: str, start: str, end: str) -> str:
     return text[start_at:end_at]
 
 
+def test_shared_folder_routes_by_task_without_rebinding_the_root():
+    init = _squash(_text("brain-init"))
+    assert "brain_list(scope=<scope>, strict=true)" in init
+    assert "memory-only" in init and "shared folder" in init
+    project = _squash(_text("brain-project-init"))
+    assert "memory-only" in project and "skip Step 5" in project
+    assert "shared root" in project
+    assert "when the topic changes" in _squash(_text("brain-recall"))
+    save = _squash(_text("brain-save"))
+    assert "per scope" in save and "last topic" in save
+    assert "shared folder" in _squash(_text("brain-autolearn"))
+
+
+def test_shared_folder_has_an_executable_memory_only_path():
+    init = _squash(_text("brain-init"))
+    assert 'brain_search(query=' in init and 'reference/scope-taxonomy.md' in init
+    assert 'brain-project-init' in init and 'memory-only' in init
+    assert 'registered topics, not access rights' in init
+    project = _text("brain-project-init")
+    create = _between(project, '### Step 3:', '### Step 4:')
+    assert 'gist=' in create and 'activity title' in create
+    register = _between(project, '### Step 4:', '### Step 5:')
+    assert 'memory-only' in register and 'Step 6' in register
+    assert 'memory-only' in _between(project, '### Step 5:', '### Step 6:')
+    assert 'brain_patch' in _text('brain-save') and 'scope card' in _text('brain-save')
+
+
 def test_welcome_uses_plain_language_without_promising_unsupported_actions() -> None:
     text = _text("brain-welcome")
     readme = (ROOT / "templates" / "vault-readme.md").read_text(encoding="utf-8")
@@ -242,7 +267,7 @@ def test_original_ritual_steps_remain_in_order(name: str) -> None:
 @pytest.mark.parametrize(
     ("name", "digest"),
     (
-        ("brain-recall", "2a6ec4315bcc0ac5abcf0d4e3c7b7fd82e5b0ad13ada9be2c41a5441874a4128"),
+        ("brain-recall", "b4a79bd92c4b0ec4fa7606bc434a6983c3ab6590b6a229c26d1d7ad97dd8e481"),
         ("brain-welcome", "ec8e5c12c9df5dbc6fe1ac7f5a17a93b30e94530c04b001a621c1f483bd3facc"),
     ),
 )

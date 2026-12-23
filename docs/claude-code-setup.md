@@ -20,7 +20,7 @@ do not advance the rules counter.
 
 ## Upgrade or repair
 
-From 0.7.8, run [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.7.10/docs/updating-brain.md) or choose **Update Brain** in the Windows tray. [Updating from 0.7.7](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md) takes a different first command. Keep your global instructions; do not replace them to get an update through.
+From 0.7.8, run [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.8.0/docs/updating-brain.md) or choose **Update Brain** in the Windows tray. [Updating from 0.7.7](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md) takes a different first command. Keep your global instructions; do not replace them to get an update through.
 
 For a developer-managed editable install, update the checkout, reinstall with `uv tool install --editable . --force` and use the checkout's existing repair procedure. `symbiosis-brain setup claude-code --repair` is a repair command, not the release update path.
 

@@ -84,7 +84,8 @@ Each dispatched worker or sequential bucket:
      - `user` — principle/profile in one phrase
      - `wiki` — what reader learns
      - `reference` — where to look + why
-   - Don't duplicate title. Don't write "what's inside" — write "what this note enables".
+   - Say when the note helps, not just what it contains. Don't duplicate the title.
+   - Never copy credential values (passwords, tokens, private keys, recovery codes) into a gist. Describe the purpose of the access instead. Keep useful non-secret names and conditions.
 3. **Set the gist with the logical `brain_patch` operation**, one call per note.
    Use the actual exposed tool name. Claude Code spelling example:
    `mcp__symbiosis-brain__brain_patch(path="<note-path>", gist="<generated>")`

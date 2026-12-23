@@ -49,6 +49,19 @@ class TestParseNote:
         assert note["created_at"].startswith("2026-08-25T10:00:00")
 
 
+def test_initial_bom_frontmatter_only():
+    bom = chr(0xfeff)
+    note = parse_note(bom + "---\ntitle: Example\nscope: project\n---\n\n# Body\n")
+    assert (note["title"], note["scope"], note["body"]) == ("Example", "project", "# Body")
+    assert parse_note(bom + "# Heading\n")['body'] == bom + "# Heading"
+    assert parse_note(bom + "---\n\nOrdinary text\n")['body'].startswith(bom + "---")
+    nested = parse_note("---\nwritten_by: test\n---\n" + bom + "---\nscope: other\n---\n")
+    assert nested['scope'] == 'global'
+    assert nested['body'].startswith(bom + '---')
+    sample = parse_note("```yaml\n---\nscope: other\n---\n```\n")
+    assert sample['scope'] == 'global'
+
+
 class TestExtractWikilinks:
     def test_extracts_simple_link(self):
         links = extract_wikilinks("See [[Dapper]] please")

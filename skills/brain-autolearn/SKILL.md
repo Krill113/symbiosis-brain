@@ -41,12 +41,15 @@ MCP tools, routing files, and hook examples.
 
 ## Overview
 
-A mistake written to the vault is not a lesson learned; a snippet retyped four times
-is not a tool. This skill closes that gap: it scans the session for **repetition of
-two kinds** — repeated mistakes and repeated actions — and converts each into an
-artifact that fires by itself next time.
+**Confirmed corrections come first.** If the user explicitly confirms a lasting
+correction, use `brain-save` now to update the applicable note once, within the
+confirmed scope. Keep the inbox evidence intact; it cannot replace the note.
+Skip corrections already reflected in that note.
+From `brain-save` Step 0, pass unsaved corrections back to that same save for
+Steps 1–7; never restart Step 0. Do not generalize one-off exceptions, override
+explicit policies or infer permission to act.
 
-Two principles decide everything below:
+Apply the thresholds below to inferred patterns and automation:
 
 - **Rule of three.** One occurrence is noise. Two is a candidate — count it. Three
   (within a session, or across sessions via the inbox) is a signal — act.
@@ -68,13 +71,13 @@ defect (Step 6b).
 Typical yield: 0–2 artifacts per session. A clean session must end in seconds with
 "nothing to learn" — a heavy pass will be skipped, and a skipped pass learns nothing.
 
-**Capture early, decide late.** The main pass runs at session end, when context is
-short. So when an expensive or dangerous failure happens mid-session (minutes lost to a
-timeout, a correction from the owner, a near-miss on data), write its evidence and the
-working workaround as one inbox or ledger line right away — a few seconds — and leave
-the counting and deciding to the end-of-session pass.
+**Capture failures early.** For a costly or dangerous failure, record evidence
+and any verified workaround in one inbox or ledger line now. Link to saved
+knowledge rather than repeating it. Assess automation at session end.
 
 ## Step 1: Repetition sweep
+
+In a shared folder, group repeats by activity and conditions. Keep a project habit local unless the owner or evidence across activities supports a general rule.
 
 Ask each question against THIS session. Note only concrete moments.
 
@@ -101,8 +104,8 @@ These become self-imposed constraints that bite later when the environment chang
 - Transient errors that resolved before the session ended.
 - One-off task narratives.
 - Unresolved failures written up as a «reliable workflow».
-- Anything that happened once — except a data-loss or safety defect of an in-house
-  tool, which goes to the tool ledger at once (Step 6b).
+- Patterns inferred from one incident. Save confirmed corrections immediately;
+  report in-house data-loss or safety defects at once (Step 6b).
 - Several retries of one stuck operation counted as several occurrences. Count
   independent episodes or sessions, not attempts.
 
@@ -175,7 +178,8 @@ use) as one line:
 
 `- <last-seen YYYY-MM-DD> ×N [status] <what> — evidence: <moments> — next: <artifact>`
 
-Same finding already there → increment N, refresh last-seen, append the evidence.
+Same finding already there → increment N and update evidence only for a new
+independent episode. Never count the same episode again during the sweep.
 
 Statuses: `candidate` (×1–2) → `ready` (×3: the artifact and where it lives are named)
 → `done` (link to the artifact and its route; move the line out of the inbox) — or

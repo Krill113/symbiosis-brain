@@ -26,7 +26,7 @@ not need to be installed.
 
 ## Install
 
-Run these commands in PowerShell. Choose your own permanent vault path:
+On macOS, use [manual setup](#macos-manual-setup) instead. On Windows, run these commands in PowerShell. Choose your own permanent vault path:
 
 ```powershell
 uv tool install symbiosis-brain
@@ -69,6 +69,33 @@ Unrelated configuration, Orca plugins and `/commands` are preserved. Legacy
 recall copies or conflicting skill/command names require explicit resolution;
 setup does not silently delete changed user files or disable unrelated skills.
 Do not run two active recall implementations in the same project.
+
+## macOS manual setup
+
+This connects the memory tools and skills, not the plugin, TUI or automatic hints.
+It does not require the Node installer. With `uv` available, for a **new** installation run:
+
+```sh
+uv tool install symbiosis-brain
+symbiosis-brain init-vault --vault "$HOME/symbiosis-brain-vault"
+symbiosis-brain setup opencode --vault "$HOME/symbiosis-brain-vault"
+```
+
+Already have Brain? Run only the last command with the actual vault. On macOS
+this command prints a JSON fragment and exits with status 2 because it **did not
+install** anything. If there is no fragment, resolve the reported error first.
+Don't copy the Python executable or redirect output over your configuration.
+
+1. Back up the active OpenCode profile's `opencode.json` or `opencode.jsonc`
+   (normally under `~/.config/opencode`). With permission, merge just the
+   `mcp.symbiosis-brain` entry and append the new path once to `skills.paths`.
+   Preserve other entries and comments. Stop if a different Brain connection
+   already exists. In a new profile the fragment can be the whole file.
+2. Restart OpenCode. Ask the agent to call `brain_status`, confirm `Ready: yes`
+   and the expected vault, then load `brain-init`. `doctor opencode` checks
+   managed installation records, not this manual connection.
+3. To undo, remove only the entry and path you added and restart. After changing
+   Python environments, regenerate the fragment and review the paths again.
 
 ## Verify and use
 
@@ -136,7 +163,7 @@ its existing system hook because its message hook also feeds saved summaries.
 
 ## Update, repair, disable and remove
 
-From 0.7.8 use [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.7.10/docs/updating-brain.md). For the first update from 0.7.7 use the [one-time command](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md). The updater stops on unverified OpenCode ownership or configuration.
+From 0.7.8 use [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.8.0/docs/updating-brain.md). For the first update from 0.7.7 use the [one-time command](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md). The updater stops on unverified OpenCode ownership or configuration.
 
 For a separate repair, use `symbiosis-brain setup opencode --vault <existing-vault> --repair`. Repeat explicit `--config-dir` / `--node` arguments if used at installation. Quit OpenCode before repairing and restart afterwards.
 Use `symbiosis-brain uninstall opencode` to disable/remove this adapter; unqualified `uninstall` retains the existing Claude-client behavior.

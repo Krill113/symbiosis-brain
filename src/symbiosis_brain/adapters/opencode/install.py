@@ -116,7 +116,8 @@ def _run_impl(command: str, args: argparse.Namespace) -> int:
         if not vault.is_dir():
             print("OpenCode install failed: vault directory does not exist", file=sys.stderr)
             return 2
-        python = str(Path(sys.executable).resolve())
+        # Resolving a venv symlink can select the base interpreter without Brain.
+        python = str(Path(sys.executable).absolute())
         package = Path(str(files("symbiosis_brain"))).resolve()
         input_data = {
             "configDir": str(config_dir.resolve()), "artifactDir": str(artifact.resolve()),
@@ -124,6 +125,17 @@ def _run_impl(command: str, args: argparse.Namespace) -> int:
             "skillsDir": str(skills.resolve()),
             "mcpCommand": [python, "-c", "from symbiosis_brain.install_cli import main; main()", "serve", "--vault", str(vault)],
         }
+        if sys.platform == "darwin" and command == "install":
+            print("OpenCode automatic setup and repair require Windows. No configuration changed.", file=sys.stderr)
+            if not getattr(args, "repair", False):
+                print("For manual setup, merge the JSON below into your active OpenCode config; "
+                      "keep existing entries. Restart and check brain_status. No plugin or automatic hints.",
+                      file=sys.stderr)
+                print(json.dumps({
+                    "mcp": {"symbiosis-brain": {"type": "local", "command": input_data["mcpCommand"], "enabled": True}},
+                    "skills": {"paths": [input_data["skillsDir"]]},
+                }, indent=2))
+            return 2
         if getattr(args, "repair", False) and os.environ.get("SYMBIOSIS_BRAIN_OPENCODE_RELEASE_REPAIR") == "1":
             input_data["releaseRepair"] = True
         request.update(command="install" if command == "install" else "plan", input=input_data)

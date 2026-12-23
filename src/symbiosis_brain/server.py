@@ -20,13 +20,14 @@ from mcp.types import TextContent, Tool
 
 from symbiosis_brain import provenance
 from symbiosis_brain import feedback, retrieval_log
+from symbiosis_brain.embedding_transition import TransitionDeferred, publish_model_transition
 from symbiosis_brain.graph import GraphTraverser
 from symbiosis_brain.search import (
     FTS_MODE_ANY,
     SearchEngine,
-    _model_loadable,
     _reindex_lock,
     dedup_candidates,
+    invalidate_vectors_during_sync,
 )
 from symbiosis_brain.storage import Storage, vector_drift
 from symbiosis_brain.sync import SyncResult, VaultSync
@@ -96,23 +97,17 @@ _temporal: TemporalManager | None = None
 _vault_path: Path | None = None
 _linter: VaultLinter | None = None
 _ready: asyncio.Event | None = None
+_embedding_transition_pending: str | None = None
+_TRANSITION_RESTART = "Close other clients using this vault, upgrade them before reuse, and restart one client to retry."
 
 
 def _apply_targeted_index(sync_result: SyncResult) -> None:
     """Apply one sync diff to the vector index: drop vectors of removed notes,
     (re)embed added and updated ones.
 
-    Single implementation shared by _init and the brain_sync tool — the loop used
-    to be copy-pasted in both (B6b) with nothing keeping the copies in step.
-
-    Holds _reindex_lock even though this is not a reindex — the steady-state
-    caller (stored_model == target_model, the common case on every startup)
-    never enters _init's own lock blocks at all, so without a lock HERE its
-    index_note/delete_vec calls can land between another process's
-    _recreate_vec_table() DROP and CREATE, or into a table already recreated
-    for a different dimension than the vectors these calls are about to
-    write. Cheap when uncontended (the lock is only ever actually held
-    elsewhere during a model-change migration, which is rare)."""
+    The lock coalesces maintenance; each vector write also checks its model
+    inside the same SQLite transaction as the write.
+    """
     with _reindex_lock(_storage.db_path):
         for path in sync_result.removed:
             _search.delete_vec(path)
@@ -167,166 +162,84 @@ def _log_ctx(source: str) -> "retrieval_log.LogContext | None":
 
 def _init(vault_path: Path):
     global _storage, _search, _sync, _graph, _temporal, _vault_path, _linter
+    global _embedding_transition_pending
     _vault_path = vault_path
+    _embedding_transition_pending = None
 
-    # One line per process, before anything touches the database: the next
-    # incident must not start with guessing which SQLite build was underneath.
     logger.info("SQLite %s", sqlite3.sqlite_version)
-    _sqlite_note = sqlite_warning(sqlite3.sqlite_version)
-    if _sqlite_note:
-        logger.warning("%s", _sqlite_note)
+    if note := sqlite_warning(sqlite3.sqlite_version):
+        logger.warning("%s", note)
 
     db_path = vault_path / ".index" / "brain.db"
-    _storage = Storage(db_path)
-    _search = SearchEngine(_storage)
-    _sync = VaultSync(vault_path, _storage)
-    _graph = GraphTraverser(_storage)
-    _temporal = TemporalManager(_storage)
-    _linter = VaultLinter(_storage, vault_path=vault_path)
+    # Queue before opening SQLite, so another compatible startup does not
+    # hold an idle WAL connection while the publisher needs exclusivity.
+    with _reindex_lock(db_path, transition=True) as acquired:
+        if not acquired:
+            _storage = None
+            _embedding_transition_pending = "Another startup is checking or rebuilding the vector index."
+            logger.warning("%s Restart this client after the first startup finishes.", _embedding_transition_pending)
+            return
+        _storage = Storage(db_path)
+        _sync = VaultSync(vault_path, _storage)
+        _graph = GraphTraverser(_storage)
+        _temporal = TemporalManager(_storage)
+        _linter = VaultLinter(_storage, vault_path=vault_path)
 
-    sync_result = _sync.sync_all()
-    logger.info("Vault synced: added=%d updated=%d removed=%d moved=%d skipped=%d failed=%d",
-                len(sync_result.added), len(sync_result.updated),
-                len(sync_result.removed), len(sync_result.moved),
-                sync_result.skipped, len(sync_result.failed))
-    for rel_path, reason in sync_result.failed:
-        logger.warning("Vault sync skipped %s: %s", rel_path, reason)
+        try:
+            with invalidate_vectors_during_sync(_storage):
+                sync_result = _sync.sync_all()
+        except (sqlite3.Error, OSError, ImportError):
+            _embedding_transition_pending = "Could not safely reconcile the notes and vector index."
+            _search = SearchEngine(_storage)
+            _search._disable_vectors("Vector reconciliation unavailable")
+            logger.warning("%s %s", _embedding_transition_pending, _TRANSITION_RESTART, exc_info=True)
+            return
+        logger.info("Vault synced: added=%d updated=%d removed=%d moved=%d skipped=%d failed=%d",
+                    len(sync_result.added), len(sync_result.updated), len(sync_result.removed),
+                    len(sync_result.moved), sync_result.skipped, len(sync_result.failed))
+        for path, reason in sync_result.failed:
+            logger.warning("Vault sync skipped %s: %s", path, reason)
 
-    # Retrieval-log rotation (I-11). Placement is deliberate: right after
-    # sync_all and BEFORE the embedding-model block below, which returns early
-    # on two of its three branches. try/except is on the CALL SITE because an
-    # exception out of _init is caught by _background_init, logged into
-    # serve.log that nobody reads, and the rest of _init — the whole vec-index
-    # maintenance — is skipped (§2.6).
+        requested = os.environ.get("SYMBIOSIS_BRAIN_EMBED_MODEL") or None
+        keep_bge = os.environ.get("SYMBIOSIS_BRAIN_KEEP_LEGACY_BGE") == "1"
+        published = False
+        try:
+            published = publish_model_transition(_storage, requested, keep_bge=keep_bge)
+        except TransitionDeferred as exc:
+            _embedding_transition_pending = str(exc)
+            logger.warning("Embedding transition deferred", exc_info=True)
+        except (sqlite3.Error, OSError, ImportError):
+            _embedding_transition_pending = "Exclusive index update unavailable (connection, storage or SQLite error)."
+            logger.warning("Embedding transition deferred", exc_info=True)
+
+        _search = SearchEngine(_storage)
+        if _embedding_transition_pending:
+            if _storage.get_schema_version("embedding_model") != _search.model_name:
+                _search._disable_vectors("No verified active embedding model")
+            logger.warning("%s %s", _embedding_transition_pending, _TRANSITION_RESTART)
+
     try:
         _rotate_retrieval_log(db_path)
     except Exception:
         logger.debug("retrieval log rotation skipped", exc_info=True)
 
-    # SYMBIOSIS_BRAIN_EMBED_MODEL is a REQUEST to switch embedding models,
-    # applied ONLY here, at server startup (З3). SearchEngine itself never
-    # reads this var — see _resolve_model_name's docstring in search.py for
-    # why: hook and CLI subprocesses get their environment from
-    # CLAUDE_ENV_FILE, not from the env the MCP registration launched this
-    # server with, and could apply a request the server has not (yet, or
-    # ever) migrated the index to — embedding a query with a model the
-    # stored vectors don't match. Only the server, serialized under
-    # _reindex_lock below, is allowed to move the index and the DB's
-    # embedding_model pointer together; every other reader (including this
-    # process's own _search, once registered) then finds the new name
-    # already sitting in schema_version.embedding_model, in agreement.
-    requested_model = os.environ.get("SYMBIOSIS_BRAIN_EMBED_MODEL") or None
-
-    current_model = _search._model_name  # resolved from the DB by
-                                          # SearchEngine.__init__, or the
-                                          # hardcoded default when the DB has
-                                          # no embedding_model row yet
-    stored_model = _storage.get_schema_version("embedding_model")
-    target_model = requested_model or current_model
-
-    if stored_model is None and target_model == current_model:
-        # Bootstrap, no model change requested: byte-for-byte the original
-        # behaviour — register the resolved (default) model, and reindex only
-        # if the index is already dirty relative to it. Full-rebuild
-        # territory only if it turns out dirty: serialize across processes
-        # AND re-read the decision input inside the lock — whoever held it
-        # before us has very likely just done this exact bootstrap.
-        with _reindex_lock(_storage.db_path):
-            stored_model = _storage.get_schema_version("embedding_model")
-            if stored_model is None:
-                # On legacy DBs upgraded into this code path, notes_vec was already
-                # populated by the old `index_all()`-on-every-startup behaviour. If the
-                # index is consistent with notes (no count drift), it's valid under the
-                # current model — just register the model name, don't re-embed.
-                # This avoids the 60s parallel-init collision otherwise triggered the
-                # first time a freshly-upgraded vault meets multiple cold-starting
-                # processes (write-lock contention exceeds busy_timeout).
-                if _search.is_index_dirty():
-                    logger.info("Bootstrap: notes_vec drift detected, building full index")
-                    _search.index_all()
-                _storage.set_schema_version("embedding_model", current_model)
-                logger.info("Embedding model registered: %s", current_model)
-                return
-            # Another process completed the bootstrap while we waited — it
-            # may have registered a different model than ours, if it also
-            # raced a since-changed env request. Re-resolve rather than keep
-            # using the _search we constructed before the lock.
-            _search = SearchEngine(_storage)
-    elif stored_model != target_model:
-        # A real model change: the DB was already registered under a
-        # different model than SYMBIOSIS_BRAIN_EMBED_MODEL now requests (or
-        # this is a fresh/legacy DB and the request names something other
-        # than the default). Either way notes_vec must be rebuilt at the new
-        # model's dimension before anything embeds with it.
-        logger.warning("Embedding model changing (%s -> %s); rebuilding vector index",
-                       stored_model or "unset", target_model)
-        with _reindex_lock(_storage.db_path):
-            stored_model = _storage.get_schema_version("embedding_model")
-            if stored_model == target_model:
-                # Someone else already applied this exact change while we waited.
-                _search = SearchEngine(_storage)
-            elif _model_loadable(target_model):
-                # Proven loadable BEFORE anything durable changes: only past
-                # this point may the old, working notes_vec be dropped. A
-                # smoke-test failure (bad name, first-download network
-                # failure, full disk) falls through instead, leaving the
-                # existing _search (still pointed at the OLD, working
-                # stored_model) to serve this and every future process,
-                # unchanged, until the request is retried on the next start.
-                new_search = SearchEngine(_storage, model_name=target_model)
-                new_search._recreate_vec_table()
-                # Written BEFORE index_all(): if this process dies mid-rebuild
-                # (os._exit(0) from the parent watchdog, disk full, ...),
-                # schema_version and notes_vec's dimension are already in
-                # agreement, and the existing drift machinery
-                # (has_index_delta/repair_index) finishes the job on the next
-                # start — instead of a stale name left pointing at a table
-                # already sized for the model that never finished indexing.
-                _storage.set_schema_version("embedding_model", target_model)
-                _search = new_search
-                try:
-                    _search.index_all()
-                    logger.info("Embeddings indexed (full re-build, model change)")
-                except Exception:
-                    # notes_vec is already correctly sized and registered for
-                    # target_model (both writes above already happened) —
-                    # just incomplete. Degrade THIS process to FTS-only
-                    # rather than let every future search_vector/index_note
-                    # raise unguarded; the next process to start will see the
-                    # same stored_model == target_model and repair the
-                    # remaining rows through the normal targeted/drift path.
-                    logger.error(
-                        "Full re-embed under %s failed after the index was "
-                        "already migrated; disabling vector search for this "
-                        "process (FTS only) until the next restart",
-                        target_model, exc_info=True)
-                    _search._vec_enabled = False
-                return
-            # else: target_model failed its smoke test above — fall through
-            # to the normal targeted-index / drift-repair path below, using
-            # whatever _search this function already holds.
-
-    # Targeted incremental indexing — only the actual diff. Note: this MUST
-    # run before the drift safety net below, otherwise the safety net
-    # would fire after every sync that added notes (notes table briefly has
-    # more rows than notes_vec until index_note runs).
-    _apply_targeted_index(sync_result)
-
-    # Final safety net: if drift remains after targeted updates, repair only
-    # the delta. NEVER index_all() here — a 1-row drift used to trigger a
-    # full-corpus re-embed (~500 CPU-s / 11 GB, see plan 2026-08-10). Drift
-    # here is routine, not exceptional: the __main__ hook paths sync_all()
-    # without vec maintenance by design.
-    if _search.has_index_delta():
-        logger.warning("notes_vec inconsistent after targeted updates; repairing")
-        repair = _search.repair_index()
-        logger.info("Vector index repaired: embedded=%d orphans_deleted=%d",
-                    repair["embedded"], repair["orphans_deleted"])
+    if published:
+        logger.info("Embeddings published under %s", _search.model_name)
         return
 
-    logger.info("Embeddings indexed (targeted: +%d ~%d -%d moved %d)",
-                len(sync_result.added), len(sync_result.updated),
-                len(sync_result.removed), len(sync_result.moved))
+    try:
+        _apply_targeted_index(sync_result)
+        if _search.has_index_delta():
+            repair = _search.repair_index()
+            logger.info("Vector index repaired: embedded=%d orphans_deleted=%d",
+                        repair["embedded"], repair["orphans_deleted"])
+    except Exception:
+        if not _embedding_transition_pending:
+            raise
+        # Sync removed stale rows atomically. Missing rows remain visible to
+        # repair on the next restart; unchanged vectors still serve queries.
+        _embedding_transition_pending += " Refresh of the active index is incomplete."
+        logger.warning("Could not finish refreshing the active index; will retry on restart", exc_info=True)
 
 
 def _stamp_append(raw: bytes, span: tuple[int, int, int] | None, stamp: str,
@@ -1017,6 +930,11 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
     if _ready is not None and not _ready.is_set():
         await _ready.wait()
     if _storage is None:
+        if _embedding_transition_pending:
+            return [TextContent(type="text", text=(
+                f"Embedding transition pending: {_embedding_transition_pending} "
+                "Restart this client after the first startup finishes."
+            ))]
         return [TextContent(type="text", text="Error: server not initialized. Call _init() first.")]
 
     if name in feedback.TOOLS and 'feedback' in arguments:
@@ -1561,10 +1479,13 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
 
         # Index drift
         n_notes = len(notes)
-        drift = vector_drift(_storage._conn) if _search._vec_enabled else None
+        with _storage.read_snapshot():
+            active_model = _storage.get_schema_version("embedding_model")
+            drift = vector_drift(_storage._conn) if _search._check_model_drift() else None
+            has_delta = drift is not None and _search.has_index_delta()
         if drift is not None:
             n_notes, n_vec = drift
-            in_sync = "yes" if n_notes == n_vec else f"no (drift {abs(n_notes-n_vec)})"
+            in_sync = "no (path drift)" if has_delta or n_notes != n_vec else "yes"
         else:
             n_vec = 0
             in_sync = "n/a (vector disabled)"
@@ -1572,7 +1493,12 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
         text = f"Vault: {_vault_path}\n"
         text += f"Notes: {len(notes)}\n"
         text += f"Entities: {len(entities)}\n"
+        text += f"Active embedding model: {active_model if isinstance(active_model, str) else 'unverified'}\n"
         text += f"Vector index: {'enabled' if _search._vec_enabled else 'disabled (FTS only)'}\n"
+        if _embedding_transition_pending:
+            text += f"Embedding transition pending: {_embedding_transition_pending} {_TRANSITION_RESTART}\n"
+        if _search.vector_problem:
+            text += f"Vector index degraded: {_search.vector_problem}\n"
         text += f"Ready: {'yes' if _ready is None or _ready.is_set() else 'initializing...'}\n"
         text += f"WAL size: {wal_bytes/1024:.1f} KB ({wal_bytes} bytes)\n"
         text += f"WAL pages pending: {pending_frames}\n"
@@ -1605,8 +1531,8 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
         if arguments.get("full"):
             logger.info("brain_sync full=true: full re-embed requested")
             with _reindex_lock(_storage.db_path):
-                _search.index_all()
-            repair = {"embedded": len(_storage.list_notes()), "orphans_deleted": 0}
+                embedded = _search.index_all()
+            repair = {"embedded": embedded, "orphans_deleted": 0}
         else:
             _apply_targeted_index(sync_result)
             repair = _search.repair_index()

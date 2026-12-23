@@ -234,8 +234,24 @@ rs.refresh_release_cache()
     assert (tmp_path / 'calls').read_bytes() == b'check\n'
 
 
+@pytest.fixture
+def status_index(tmp_path, monkeypatch):
+    from symbiosis_brain import server
+    from symbiosis_brain.search import SearchEngine
+    from symbiosis_brain.storage import Storage
+
+    storage = Storage(tmp_path / '.index' / 'brain.db')
+    try:
+        monkeypatch.setattr(server, '_storage', storage)
+        monkeypatch.setattr(server, '_search', SearchEngine(storage))
+        monkeypatch.setattr(server, '_embedding_transition_pending', None)
+        yield
+    finally:
+        storage.close()
+
+
 @pytest.mark.asyncio
-async def test_startup_and_status_never_wait_for_network(release, monkeypatch, tmp_path):
+async def test_startup_and_status_never_wait_for_network(release, monkeypatch, tmp_path, status_index):
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
     from symbiosis_brain import server
@@ -257,25 +273,28 @@ async def test_startup_and_status_never_wait_for_network(release, monkeypatch, t
     monkeypatch.setattr(server, '_init', lambda *_: None)
     monkeypatch.setattr(server, '_ready', None)
     monkeypatch.setattr(server, '_vault_path', tmp_path)
-    monkeypatch.setattr(server, '_storage', SimpleNamespace(list_notes=list, list_entities=list, _conn=None))
-    monkeypatch.setattr(server, '_search', SimpleNamespace(_vec_enabled=False))
 
     @asynccontextmanager
     async def stdio():
         transport.set()
         yield None, None
 
+    status_checked = False
+
     async def run(*_):
+        nonlocal status_checked
         assert await asyncio.to_thread(started.wait, 2)
         result = await asyncio.wait_for(server.call_tool('brain_status', {}), .5)
         assert 'Brain running version: 0.7.4' in result[0].text
         assert 'never_checked' in result[0].text
         assert not finish.is_set()
+        status_checked = True
 
     monkeypatch.setattr(server, 'stdio_server', stdio)
     monkeypatch.setattr(server.app, 'run', run)
     try:
         await asyncio.wait_for(server._run_server(tmp_path), 2)
+        assert status_checked
         assert started.is_set() and transport.is_set() and not finished.is_set()
     finally:
         finish.set()
@@ -297,8 +316,7 @@ def test_explicit_refresh_bypasses_daily_cache_without_claiming_notice(release, 
 
 
 @pytest.mark.asyncio
-async def test_bootstrap_kicks_due_check_without_waiting(release, monkeypatch, tmp_path):
-    from types import SimpleNamespace
+async def test_bootstrap_kicks_due_check_without_waiting(release, monkeypatch, tmp_path, status_index):
     from symbiosis_brain import server
 
     rs, runtime = release
@@ -325,8 +343,6 @@ async def test_bootstrap_kicks_due_check_without_waiting(release, monkeypatch, t
     monkeypatch.setattr(rs, 'start_refresh', record)
     monkeypatch.setattr(server, '_ready', None)
     monkeypatch.setattr(server, '_vault_path', tmp_path)
-    monkeypatch.setattr(server, '_storage', SimpleNamespace(list_notes=list, list_entities=list, _conn=None))
-    monkeypatch.setattr(server, '_search', SimpleNamespace(_vec_enabled=False))
     try:
         diagnostic = (await server.call_tool('brain_status', {}))[0].text
         assert 'Release check: stale' in diagnostic and not workers
@@ -342,8 +358,7 @@ async def test_bootstrap_kicks_due_check_without_waiting(release, monkeypatch, t
 
 
 @pytest.mark.asyncio
-async def test_diagnostic_status_then_bootstrap_only_once(release, monkeypatch, tmp_path, capsys):
-    from types import SimpleNamespace
+async def test_diagnostic_status_then_bootstrap_only_once(release, monkeypatch, tmp_path, capsys, status_index):
     from symbiosis_brain import install_cli, server
 
     rs, _ = release
@@ -351,8 +366,6 @@ async def test_diagnostic_status_then_bootstrap_only_once(release, monkeypatch, 
     rs.refresh_release_cache()
     monkeypatch.setattr(server, '_ready', None)
     monkeypatch.setattr(server, '_vault_path', tmp_path)
-    monkeypatch.setattr(server, '_storage', SimpleNamespace(list_notes=list, list_entities=list, _conn=None))
-    monkeypatch.setattr(server, '_search', SimpleNamespace(_vec_enabled=False))
     args = install_cli.build_parser().parse_args(['update-status', '--json'])
     assert args.func(args) == 0
     assert json.loads(capsys.readouterr().out)['available_version'] == '0.7.10'

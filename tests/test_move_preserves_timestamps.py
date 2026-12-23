@@ -276,7 +276,7 @@ def test_server_targeted_index_finds_moved_note_by_its_new_path(tmp_vault, monke
     path, the old path must hold no vector, and the model must not run."""
     from symbiosis_brain import server
     monkeypatch.setattr("symbiosis_brain.search._embed",
-                        lambda texts: [[0.25] * 384 for _ in texts])
+                        lambda texts: [[1.0] + [0.0] * 383 for _ in texts])
     (tmp_vault / OLD).write_text(NOTE, encoding="utf-8")
     server._init(tmp_vault)
     try:

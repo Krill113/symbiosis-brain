@@ -14,7 +14,7 @@ import pytest
 import symbiosis_brain.server as server_mod
 
 FIXTURE = Path(__file__).parent / "fixtures" / "card-snapshot-synthetic.md"
-FAKE_VEC = [0.1] * 384
+FAKE_VEC = [1.0] + [0.0] * 383
 
 
 def _fake_embed(texts):

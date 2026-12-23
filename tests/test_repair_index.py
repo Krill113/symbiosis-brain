@@ -6,7 +6,7 @@ from symbiosis_brain.search import SearchEngine
 from symbiosis_brain.storage import Storage
 from symbiosis_brain.sync import VaultSync
 
-FAKE_VEC = [0.1] * 384
+FAKE_VEC = [1.0] + [0.0] * 383
 
 
 def _fake_embed(texts):

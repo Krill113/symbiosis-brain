@@ -301,6 +301,44 @@ def _append_in_subprocess(vault_str: str, rel_path: str, section: str, fragment:
         queue.put(("err", f"{type(exc).__name__}: {exc}"))
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows read handles can deny replacement')
+def test_publish_waits_for_startup_reader(tmp_vault, db_path, monkeypatch):
+    import threading
+    from symbiosis_brain import search, server
+
+    target = tmp_vault / 'wiki' / 'shared.md'
+    target.write_text('# Old', encoding='utf-8')
+    server._init(tmp_vault)
+    started = threading.Event()
+    release = threading.Event()
+
+    def scan():
+        with search._reindex_lock(db_path, transition=True) as acquired:
+            assert acquired
+            with target.open('rb'):
+                started.set()
+                release.wait(5)
+
+    worker = threading.Thread(target=scan)
+    worker.start()
+    try:
+        assert started.wait(5)
+        with monkeypatch.context() as m:
+            m.setattr(search, '_TRANSITION_LOCK_WAIT_S', 0)
+            with pytest.raises(TimeoutError):
+                server._write_note_body('wiki/shared.md', '# New', 'write', 'New')
+            assert target.read_text(encoding='utf-8') == '# Old'
+        timer = threading.Timer(0.1, release.set)
+        timer.start()
+        server._write_note_body('wiki/shared.md', '# New', 'write', 'New')
+        assert target.read_text(encoding='utf-8') == '# New'
+    finally:
+        release.set()
+        worker.join(timeout=5)
+        server._storage.close()
+        server._storage = None
+
+
 def test_concurrent_brain_write_same_note_no_corruption(tmp_vault, db_path):
     """Two parallel writes to same note: both complete, file is one-of-two contents,
     DB is consistent (no half-written rows)."""
@@ -358,6 +396,8 @@ def test_concurrent_brain_append_different_sections_both_persist(tmp_vault, db_p
     for p in procs: p.join(timeout=60)
     for p in procs: assert p.exitcode == 0
 
+    results = [q.get(timeout=5) for _ in procs]
+    assert all(result[0] == "ok" for result in results), f"append errors: {results}"
     final = target.read_text(encoding="utf-8")
     assert "added by A" in final, "Section A append must persist"
     assert "added by B" in final, "Section B append must persist"

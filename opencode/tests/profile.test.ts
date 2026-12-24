@@ -3,6 +3,20 @@ import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parseConfig } from '../install/config-edit.ts';
+import { resolve } from 'node:path';
+import { brainLaunch, PORTABLE_SERVER } from '../install/profile.ts';
+
+test('the exact isolated portable MCP launcher is accepted without allowing arbitrary flags', () => {
+  const pythonExe = resolve('synthetic', 'python.exe'), vault = resolve('synthetic', 'vault');
+  const inspect = (command: string[]) => brainLaunch({ name: 'brain', path: ['mcp', 'servers', 'brain'], value: { type: 'local', command } }, { pythonExe, vault });
+  const args = ['-c', PORTABLE_SERVER, 'serve', '--vault', vault];
+  assert.deepEqual(inspect([pythonExe, ...args]), { pythonExe, vault });
+  assert.deepEqual(inspect([pythonExe, '-I', ...args]), { pythonExe, vault });
+  for (const flags of [['-E'], ['-I', '-I'], ['-I', '-E'], ['-I', '-m'], ['-Ic']]) {
+    assert.throws(() => inspect([pythonExe, ...flags, ...args]), /conflict/);
+  }
+  assert.throws(() => inspect([pythonExe, '-I', ...args, '--unexpected']), /conflict/);
+});
 
 const vectors = JSON.parse(readFileSync(new URL('../../tests/opencode/profile-vectors.json', import.meta.url), 'utf8'));
 

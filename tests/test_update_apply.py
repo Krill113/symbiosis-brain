@@ -279,7 +279,7 @@ def test_opencode_081_managed_receipt_refresh(tmp_path, monkeypatch, scenario):
     assert len(calls) == (1 if scenario == 'stock' else 0)
 
 
-@pytest.mark.parametrize('scenario', ['flat', 'nested', 'nested-disabled', 'nested-conflict', 'old-peer',
+@pytest.mark.parametrize('scenario', ['flat', 'nested', 'nested-isolated', 'nested-disabled', 'nested-conflict', 'old-peer',
                                      'unverified-peer', 'manager-failure', 'compatible-peers', 'same-runtime'])
 def test_081_vault_peer_preflight(tmp_path, scenario):
     from symbiosis_brain.update import runner
@@ -303,7 +303,10 @@ def test_081_vault_peer_preflight(tmp_path, scenario):
             spec.update(disabled=scenario != 'nested', timeout={'startup': 900}, pool=True, codemode=False)
             if scenario == 'nested-conflict':
                 spec['enabled'] = True
-        mcp = {'symbiosis-brain': spec}
+        if scenario == 'nested-isolated':
+            spec['disabled'] = False
+            spec['command'].insert(1, '-I')
+        mcp = {'manual-brain' if scenario == 'nested-isolated' else 'symbiosis-brain': spec}
         peer = dump(home / '.config/opencode/opencode.json', {'mcp': mcp if scenario == 'flat' else {'servers': mcp}})
         peer_oc = (peer,)
         original = snapshot(peer.parent)

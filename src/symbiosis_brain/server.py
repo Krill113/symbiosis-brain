@@ -20,14 +20,17 @@ from mcp.types import TextContent, Tool
 
 from symbiosis_brain import provenance
 from symbiosis_brain import feedback, retrieval_log
-from symbiosis_brain.embedding_transition import TransitionDeferred, publish_model_transition
+from symbiosis_brain.embedding_transition import (
+    TransitionDeferred,
+    invalidate_vectors_during_sync,
+    publish_model_transition,
+)
 from symbiosis_brain.graph import GraphTraverser
 from symbiosis_brain.search import (
     FTS_MODE_ANY,
     SearchEngine,
     _reindex_lock,
     dedup_candidates,
-    invalidate_vectors_during_sync,
 )
 from symbiosis_brain.storage import Storage, vector_drift
 from symbiosis_brain.sync import SyncResult, VaultSync
@@ -186,7 +189,7 @@ def _init(vault_path: Path):
         _linter = VaultLinter(_storage, vault_path=vault_path)
 
         try:
-            with invalidate_vectors_during_sync(_storage):
+            with invalidate_vectors_during_sync(_storage) as vector_issue:
                 sync_result = _sync.sync_all()
         except (sqlite3.Error, OSError, ImportError):
             _embedding_transition_pending = "Could not safely reconcile the notes and vector index."
@@ -204,15 +207,19 @@ def _init(vault_path: Path):
         keep_bge = os.environ.get("SYMBIOSIS_BRAIN_KEEP_LEGACY_BGE") == "1"
         published = False
         try:
+            if vector_issue:
+                raise TransitionDeferred(vector_issue)
             published = publish_model_transition(_storage, requested, keep_bge=keep_bge)
         except TransitionDeferred as exc:
             _embedding_transition_pending = str(exc)
             logger.warning("Embedding transition deferred", exc_info=True)
-        except (sqlite3.Error, OSError, ImportError):
+        except (sqlite3.Error, OSError, ImportError, AttributeError):
             _embedding_transition_pending = "Exclusive index update unavailable (connection, storage or SQLite error)."
             logger.warning("Embedding transition deferred", exc_info=True)
 
         _search = SearchEngine(_storage)
+        if vector_issue:
+            _search._disable_vectors(vector_issue)
         if _embedding_transition_pending:
             if _storage.get_schema_version("embedding_model") != _search.model_name:
                 _search._disable_vectors("No verified active embedding model")
@@ -234,11 +241,9 @@ def _init(vault_path: Path):
             logger.info("Vector index repaired: embedded=%d orphans_deleted=%d",
                         repair["embedded"], repair["orphans_deleted"])
     except Exception:
-        if not _embedding_transition_pending:
-            raise
         # Sync removed stale rows atomically. Missing rows remain visible to
         # repair on the next restart; unchanged vectors still serve queries.
-        _embedding_transition_pending += " Refresh of the active index is incomplete."
+        _search.vector_problem = "Refresh of the active vector index is incomplete; retry sync or restart"
         logger.warning("Could not finish refreshing the active index; will retry on restart", exc_info=True)
 
 
@@ -1527,15 +1532,28 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
         return [TextContent(type="text", text=text)]
 
     elif name == "brain_sync":
-        sync_result = _sync.sync_all()
-        if arguments.get("full"):
-            logger.info("brain_sync full=true: full re-embed requested")
-            with _reindex_lock(_storage.db_path):
-                embedded = _search.index_all()
-            repair = {"embedded": embedded, "orphans_deleted": 0}
+        with _reindex_lock(_storage.db_path, transition=True) as acquired:
+            if not acquired:
+                raise RuntimeError("Another client is rebuilding the vector index; retry sync when it finishes")
+            with invalidate_vectors_during_sync(_storage) as vector_issue:
+                sync_result = _sync.sync_all()
+        repair = {"embedded": 0, "orphans_deleted": 0}
+        if vector_issue:
+            _search._disable_vectors(vector_issue)
         else:
-            _apply_targeted_index(sync_result)
-            repair = _search.repair_index()
+            try:
+                if arguments.get("full"):
+                    logger.info("brain_sync full=true: full re-embed requested")
+                    with _reindex_lock(_storage.db_path):
+                        repair["embedded"] = _search.index_all()
+                else:
+                    _apply_targeted_index(sync_result)
+                    repair = _search.repair_index()
+                if _search._vec_enabled:
+                    _search.vector_problem = None
+            except Exception:
+                _search.vector_problem = "Refresh of the active vector index is incomplete; retry sync or restart"
+                logger.warning("brain_sync saved text but could not refresh the vector index", exc_info=True)
         summary = {
             "added": len(sync_result.added),
             "updated": len(sync_result.updated),
@@ -1547,6 +1565,8 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
             "failed": [[rel_path, error] for rel_path, error in sync_result.failed],
             "repaired": repair,
         }
+        if _search.vector_problem:
+            summary["vector_index_degraded"] = _search.vector_problem
 
         # Stage-1 action-recall: keep action-rules.tsv fresh off the back of
         # the sync that just ran. Cheap (a handful of grep -E subprocess

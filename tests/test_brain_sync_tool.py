@@ -11,7 +11,7 @@ import pytest
 import symbiosis_brain.server as server_mod
 from symbiosis_brain.search import SearchEngine
 
-FAKE_VEC = [0.1] * 384
+FAKE_VEC = [1.0] + [0.0] * 383
 
 
 def _fake_embed(texts):

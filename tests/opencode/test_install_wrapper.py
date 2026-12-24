@@ -92,7 +92,7 @@ def test_mac_setup_offers_manual_mcp_and_skills_without_touching_config(tmp_path
     fragment = json.loads(output.out)
     server = fragment["mcp"]["servers"]["symbiosis-brain"]
     assert server["type"] == "local" and server["disabled"] is False
-    assert server["command"][0] == str(python)
+    assert server["command"][:3] == [str(python), "-I", "-c"]
     assert server["command"][-3:] == ["serve", "--vault", str(vault.resolve())]
     assert fragment["skills"] == [str(skills.resolve())]
     plugin, = fragment["plugins"]

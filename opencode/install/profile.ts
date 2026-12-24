@@ -181,9 +181,11 @@ export function brainLaunch(server: ProfileServer, expected: { pythonExe?: strin
     || Object.keys(value).some(key => /^(?:cwd|working[_-]?directory|args|env|executable|shell)$/i.test(key))) return fail();
   const argv = value.command;
   if (!Array.isArray(argv)) return fail();
-  const [pythonExe, flag, module, ...args] = argv;
+  const [pythonExe, firstFlag] = argv;
+  const isolated = firstFlag === '-I';
+  const [flag, module, ...args] = argv.slice(isolated ? 2 : 1);
   const positions = flag === '-c' && module === PORTABLE_SERVER && args.length === 3 && args[0] === 'serve'
-    ? args.slice(1) : legacyModule && flag === '-m' && module === 'symbiosis_brain.server' ? args : [];
+    ? args.slice(1) : !isolated && legacyModule && flag === '-m' && module === 'symbiosis_brain.server' ? args : [];
   const [vaultFlag, vault] = positions;
   if (positions.length !== 2 || vaultFlag !== '--vault' || !literalPath(pythonExe) || !literalPath(vault)
     || (expected.pythonExe !== undefined && !sameLogicalPath(pythonExe, expected.pythonExe))

@@ -267,7 +267,8 @@ def test_sync_all_leaves_ambiguous_pairs_alone(tmp_path, monkeypatch, gone, appe
         assert storage.get_note(p)["created_at"] == T_MOVED
 
 
-def test_server_targeted_index_finds_moved_note_by_its_new_path(tmp_vault, monkeypatch):
+@pytest.mark.parametrize("via_tool", [False, True])
+def test_server_targeted_index_finds_moved_note_by_its_new_path(tmp_vault, monkeypatch, via_tool):
     """The vector index lives on sync_all's RESULT, not inside it: the server
     mirrors the diff into notes_vec. Once a move is reported as a move — not
     as removed + added — the old loop would touch nothing, and the vector
@@ -289,8 +290,17 @@ def test_server_targeted_index_finds_moved_note_by_its_new_path(tmp_vault, monke
         monkeypatch.setattr("symbiosis_brain.search._embed", forbidden)
         _move_on_disk(tmp_vault, OLD, NEW)
 
-        result = server._sync.sync_all()
-        server._apply_targeted_index(result)
+        if via_tool:
+            import asyncio
+
+            from symbiosis_brain import action_rules
+
+            monkeypatch.setattr(action_rules, "compile_action_rules", lambda *_: None)
+            status = asyncio.run(server.call_tool("brain_sync", {}))[0].text
+            assert "degraded" not in status
+        else:
+            result = server._sync.sync_all()
+            server._apply_targeted_index(result)
 
         hit = conn.execute(
             "SELECT path FROM notes_vec WHERE embedding MATCH ? AND k=1", (before,)).fetchone()

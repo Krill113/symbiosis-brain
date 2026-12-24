@@ -2,6 +2,7 @@
 
 import logging
 import sqlite3
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -74,6 +75,44 @@ def _recover_edits(storage: Storage) -> None:
             dirty = conn.execute("SELECT path FROM embedding_transition_edits").fetchall()
             conn.executemany("DELETE FROM notes_vec WHERE path=?", dirty)
         _clear_edits(conn)
+
+
+@contextmanager
+def invalidate_vectors_during_sync(storage: Storage):
+    """Keep file/text sync available without exposing outdated vectors."""
+    if "notes_vec" not in storage.list_tables():
+        yield
+        return
+    conn = storage._conn
+    try:
+        search._load_vector_extension(conn)
+    except (sqlite3.Error, ImportError, OSError, AttributeError):
+        # Ordinary SQLite writers can record invalidation even without vec0.
+        with storage.index_transition_timeout(), storage.transaction("IMMEDIATE"):
+            if "embedding_transition_edits" not in storage.list_tables():
+                _track_edits(conn)
+        yield "sqlite-vec unavailable; restart after restoring the extension"
+        return
+
+    _recover_edits(storage)
+    events = (
+        ("insert", "INSERT ON main.notes", "new.path"),
+        ("delete", "DELETE ON main.notes", "old.path"),
+        # Leave the source row of a rename for move_vec, clearing any stale destination.
+        ("update", "UPDATE OF path, title, content ON main.notes "
+         "WHEN old.path IS NOT new.path OR old.title IS NOT new.title OR old.content IS NOT new.content", "new.path"),
+    )
+    installed = []
+    try:
+        for name, event, path in events:
+            name = f"sync_vec_{name}"
+            conn.execute(f"CREATE TEMP TRIGGER {name} AFTER {event} "
+                         f"BEGIN DELETE FROM notes_vec WHERE path={path}; END")
+            installed.append(name)
+        yield
+    finally:
+        for name in installed:
+            conn.execute(f"DROP TRIGGER temp.{name}")
 
 
 def publish_model_transition(storage: Storage, requested: str | None, *, keep_bge: bool) -> bool:

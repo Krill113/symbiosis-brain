@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { inspectProjectLegacy, planMigration } from '../install/migration.ts';
-import { applyInstall, inspectInstall, planInstall, portableMcpCommand } from '../install/cli.ts';
+import { applyInstall, inspectInstall, planInstall, portableMcpCommand, removeOwned, reverseTarget } from '../install/cli.ts';
+import { parseConfig } from '../install/config-edit.ts';
 import { readFile } from 'node:fs/promises';
 
 async function validInput(root: string, configDir: string, artifactDir: string) {
@@ -67,6 +68,31 @@ test('legacy scan distinguishes absent profiles from ambiguous existing profiles
     assert.equal((await inspect()).active, false);
     await writeFile(join(root, 'opencode.json'), '{}');
     assert.equal((await inspect()).active, true);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('uninstall reinserts a removed native legacy plugin without overwriting its neighbor', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sb-native-legacy-uninstall-'));
+  try {
+    const config = join(root, 'config'), artifact = join(root, 'artifact'), project = join(root, 'project');
+    const legacy = join(project, '.opencode', 'plugins', 'brain-recall.ts');
+    await Promise.all([config, artifact, join(project, '.opencode', 'plugins')].map(path => mkdir(path, { recursive: true })));
+    await writeFile(legacy, '/* synthetic legacy adapter */\nexport default {}\n');
+    const target = join(project, 'opencode.jsonc');
+    const plugins = ['before', { package: './.opencode/plugins/brain-recall.ts', options: {} }, { package: 'after', options: { enabled: true } }];
+    const withNotes = JSON.stringify(plugins[1]).replace('"options"', '/* saved option */ "options"');
+    await writeFile(target, `{"model":"old","plugins":["before", ${withNotes}, /* keep */ ${JSON.stringify(plugins[2])}]}`);
+    const receipt = await applyInstall(await planInstall({ ...await validInput(root, config, artifact), projectRoot: project }));
+    const installed = (await readFile(target, 'utf8')).replace('"old"', '"user/new"');
+    await writeFile(target, installed);
+    const changes = receipt.operations.filter(operation => operation.target === target);
+    assert.equal((await reverseTarget(changes, installed.replace('"enabled":true', '"enabled":false'))).status, 'conflict');
+    assert.equal((await reverseTarget(changes, installed.replace('"before"', '"before","before"'))).status, 'conflict');
+    assert.equal((await removeOwned(receipt, config)).status, 'removed');
+    const restored = await readFile(target, 'utf8');
+    assert.deepEqual(parseConfig(restored), { model: 'user/new', plugins });
+    assert.ok(restored.includes(withNotes));
+    assert.match(restored, /\/\* keep \*\//);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

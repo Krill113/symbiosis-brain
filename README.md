@@ -169,13 +169,9 @@ These filters apply only to automatic suggestions from other projects. They do n
 
 ## Updating Brain
 
-From **0.7.8** on, click **Update Brain** in the Windows tray when an update is available, or run `symbiosis-brain update`. Prefer chat? Ask your agent to run that command and report the result. No agent is required.
+On **0.8.0** with a managed installation, click **Update Brain** in the Windows tray when an update is available, or run `symbiosis-brain update`. Prefer chat? Ask your agent to run that command and report the result.
 
-**On 0.7.7?** The button and command aren't in that release yet. For a standard uv install, run this once:
-
-```sh
-uvx --isolated --python 3.13 --no-config --default-index https://pypi.org/simple --from symbiosis-brain==0.7.8 symbiosis-brain update --bootstrap
-```
+On **0.7.x**, use the [intermediate release helpers](https://github.com/Krill113/symbiosis-brain/blob/v0.8.1/docs/updating-brain.md#other-installations) first.
 
 **Upgrading to 0.8.1?** Brain switches legacy BGE indexes to multilingual E5, even if an earlier setup specified BGE. Update every installation sharing the memory folder before restarting one client for the first rebuild. [Update guide and manual connections](https://github.com/Krill113/symbiosis-brain/blob/v0.8.1/docs/updating-brain.md)
 

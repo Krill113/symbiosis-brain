@@ -10,7 +10,7 @@ from symbiosis_brain import install_lib
 from symbiosis_brain.adapters.codex.hook_template import render_hook_template
 
 from .inventory import (Connection, Group, Manifest, ProfileRoots, _abs, _first_link, _json, _mapping,
-                        _optional, _read, _sha, _verify_claude_profile)
+                        _optional, _read, _receipt_release, _sha, _verify_claude_profile, _verify_receipt_release)
 
 
 @dataclass(frozen=True)
@@ -167,7 +167,11 @@ def verify_opencode(c: Connection, m: Manifest, *, allow_repair: bool = False) -
     commands = {c.profile / "command" / f"{name}.md" for name in ("brain-init", "brain-save", "brain-sync")}
     if not commands <= owned or not any(p.name in {"tui.json", "tui.jsonc"} for p in owned):
         raise ValueError("OpenCode needs existing installer repair; ownership of commands/TUI is incomplete")
-    if (m.starting_version, m.target) in {("0.7.5", "0.7.6"), ("0.7.6", "0.7.7")}:
+    if _receipt_release(m):
+        _verify_receipt_release(m)
+        if c.opencode_repair or (c.opencode_receipt_refresh and not allow_repair):
+            raise ValueError(f"OpenCode receipt still pins the previous server: {c.source}")
+    elif (m.starting_version, m.target) in {("0.7.5", "0.7.6"), ("0.7.6", "0.7.7")}:
         if c.opencode_repair and not allow_repair:
             raise ValueError(f"OpenCode still owns the previous registration: {c.source}")
     elif (m.starting_version, m.target) in {("0.7.8", "0.7.9"), ("0.7.9", "0.7.10"), ("0.7.10", "0.8.0")}:

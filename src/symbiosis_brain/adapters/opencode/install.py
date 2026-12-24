@@ -128,12 +128,23 @@ def _run_impl(command: str, args: argparse.Namespace) -> int:
         if sys.platform == "darwin" and command == "install":
             print("OpenCode automatic setup and repair require Windows. No configuration changed.", file=sys.stderr)
             if not getattr(args, "repair", False):
-                print("For manual setup, merge the JSON below into your active OpenCode config; "
-                      "keep existing entries. Restart and check brain_status. No plugin or automatic hints.",
+                try:
+                    _verify_manifest(artifact)
+                except (OSError, ValueError, KeyError, TypeError):
+                    print("OpenCode plugin failed integrity verification; check the package.", file=sys.stderr)
+                    return 2
+                print("OpenCode 2 manual setup: back up the active profile. Add only missing entries; "
+                      "never replace existing settings. The plugins entry is optional and enables "
+                      "experimental memory hints. Restart, check brain_status and verify hints separately.",
                       file=sys.stderr)
                 print(json.dumps({
-                    "mcp": {"symbiosis-brain": {"type": "local", "command": input_data["mcpCommand"], "enabled": True}},
-                    "skills": {"paths": [input_data["skillsDir"]]},
+                    "mcp": {"servers": {"symbiosis-brain": {
+                        "type": "local", "command": input_data["mcpCommand"], "disabled": False,
+                    }}},
+                    "skills": [input_data["skillsDir"]],
+                    "plugins": [{"package": artifact.resolve().as_uri(), "options": {
+                        "python": python, "vault": str(vault), "tools": str(package), "shell": "bash",
+                    }}],
                 }, indent=2))
             return 2
         if getattr(args, "repair", False) and os.environ.get("SYMBIOSIS_BRAIN_OPENCODE_RELEASE_REPAIR") == "1":

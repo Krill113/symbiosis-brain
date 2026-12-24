@@ -420,7 +420,15 @@ class WriteCommittedError(Exception):
 def _write_note_body_unlocked(rel_path: str, new_text: str, op: str, title: str) -> None:
     """Publish then sync/index. The caller holds the note lock throughout."""
     file_path = (_vault_path / rel_path).resolve()
-    atomic_write_text(file_path, new_text)
+    if os.name == 'nt':
+        # A startup or brain_sync reader can deny os.replace on Windows.
+        # Wait before publishing, never replay a write after an error.
+        with _reindex_lock(_vault_path / '.index' / 'brain.db', transition=True) as acquired:
+            if not acquired:
+                raise TimeoutError('Another client is syncing this vault; retry after startup')
+            atomic_write_text(file_path, new_text)
+    else:
+        atomic_write_text(file_path, new_text)
     stages = []
     try:
         _append_log(_vault_path, op, rel_path, title)

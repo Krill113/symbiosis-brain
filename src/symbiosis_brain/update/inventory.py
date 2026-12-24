@@ -557,7 +557,7 @@ def _name(value: str, spec: object) -> bool:
         return False
     cmd = spec.get("command")
     if isinstance(cmd, list):
-        if len(cmd) >= 3 and cmd[1:3] == ["-c", _PORTABLE_SERVER]:
+        if cmd[1:3] == ["-c", _PORTABLE_SERVER] or cmd[1:4] == ["-I", "-c", _PORTABLE_SERVER]:
             return True
         cmd = cmd[0] if cmd else None
     return (isinstance(cmd, str) and Path(cmd).stem.lower() == _NAME
@@ -585,6 +585,8 @@ def _connection(m: Manifest, roots: ProfileRoots, adapter: str, profile: Path, s
             if not isinstance(command, str) or spec.get("type", "stdio") != "stdio":
                 raise ValueError("unsupported non-stdio or missing command")
             c.argv = (command, *args)
+        if adapter == "opencode" and _receipt_release(m) and args[:3] == ["-I", "-c", _PORTABLE_SERVER]:
+            args = args[1:]  # Keep the original c.argv for exact binding comparisons.
         portable = args[:2] == ["-c", _PORTABLE_SERVER] and adapter == "opencode"
         if portable:
             args = args[2:]

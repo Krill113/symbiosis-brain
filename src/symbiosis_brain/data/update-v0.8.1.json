@@ -192,11 +192,11 @@
     },
     "opencode/install/cli.mjs": {
       "old": "097ab561ed1f2c85505fcdd04039a159658b7491dfb9bd468a381ebd354a0b62",
-      "target": "a43656708aeda0c27acf0b1085ade711d6ba098d30038ef768ed820fb88763f2"
+      "target": "28580c11ba46e1bbd6cb448442faf2f87754a5e2cef367507aa2654eb2b60036"
     },
     "opencode/install/cli.ts": {
       "old": "745473e40f1ad1abf7df891b4a28f8a4fcb859f1fe632041b2e91f257bab0470",
-      "target": "75a1c56c3b4a97e470b2a62c00af44f7032014066fd4f54a62a90d627fa43670"
+      "target": "bf46a1d0279255215fd52ceccfc393495c5e05602c86a5e3dd7513a1aa3777dd"
     },
     "opencode/install/commands.mjs": {
       "old": "5beaa2afb83050bcdf2c90d972ccebd18d4b451ee96a2505e236571fc1c7f41e",
@@ -208,11 +208,11 @@
     },
     "opencode/install/config-edit.mjs": {
       "old": "91a7454efa1a42a587ded62608717ad520de627dc462e7fd5caa6afece058551",
-      "target": "04e15dbae77f00f0673c453ecf11d3f5849b32bbcdd2e002868ce09c2c95b653"
+      "target": "8afce0883b6ec3fc208146b1fb0bd1d6b9011ffaf143e0413f8622d6b7b251f2"
     },
     "opencode/install/config-edit.ts": {
       "old": "288e36631935f1c931ba6bd58c3b92a416e1c496de11c2914bc3d46da000a48d",
-      "target": "a93d2de71cffe1cded3cd559b4cb57c5b0e098a99b803a84743117099fa8be82"
+      "target": "ffefda217b29ca6993351953201587e895cb7c7242e38eaaf96cd814e9b5fc17"
     },
     "opencode/install/install_lock.py": {
       "old": "61da2f5f785e26bc5884790a842af979cfcb6a37614d61d8a9aaec2003088b1d",
@@ -252,15 +252,15 @@
     },
     "opencode/install/profile.mjs": {
       "old": null,
-      "target": "3958f0ba1fbde56f70978f6d7e491b14c6c3959925979918f67059731930e6a4"
+      "target": "c473311f747677c4ea23666769e7b1032f6e6af7361faa9b12fa87713f25b905"
     },
     "opencode/install/profile.ts": {
       "old": null,
-      "target": "9ba9f00158c550110e99ef6da1a3111fa2731ed2944f4a743f5432c845826ed4"
+      "target": "14c82601bffae642f4c7c86e0c7ffdda79b1413ccbbfcf9e8855b6295ae16327"
     },
     "opencode/manifest.json": {
       "old": "bb55f6be70c9caaa1dbe7f4d53d3bbcd324a5e459d28c71efda3dc90c5708ad0",
-      "target": "b8af65862fb640304b14e0e4634142749611c30f06c919f8ab766263794fe5fb"
+      "target": "4159b3d453c0d479b380239c5a4e174d3a69ee0a34c171405e71a4d84eb5c24c"
     },
     "opencode/node_modules/jsonc-parser/CHANGELOG.md": {
       "old": "e8e1c80842a20b52dc69cba3a92ab4822a12625dd242b45300c50164432b231e",

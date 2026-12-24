@@ -4,8 +4,8 @@
   "sources": [
     {
       "path": "install/cli.ts",
-      "sha256": "75a1c56c3b4a97e470b2a62c00af44f7032014066fd4f54a62a90d627fa43670",
-      "size": 66486
+      "sha256": "bf46a1d0279255215fd52ceccfc393495c5e05602c86a5e3dd7513a1aa3777dd",
+      "size": 66567
     },
     {
       "path": "install/commands.ts",
@@ -14,8 +14,8 @@
     },
     {
       "path": "install/config-edit.ts",
-      "sha256": "a93d2de71cffe1cded3cd559b4cb57c5b0e098a99b803a84743117099fa8be82",
-      "size": 7441
+      "sha256": "ffefda217b29ca6993351953201587e895cb7c7242e38eaaf96cd814e9b5fc17",
+      "size": 9510
     },
     {
       "path": "install/install_lock.py",
@@ -44,8 +44,8 @@
     },
     {
       "path": "install/profile.ts",
-      "sha256": "9ba9f00158c550110e99ef6da1a3111fa2731ed2944f4a743f5432c845826ed4",
-      "size": 12247
+      "sha256": "14c82601bffae642f4c7c86e0c7ffdda79b1413ccbbfcf9e8855b6295ae16327",
+      "size": 12351
     },
     {
       "path": "package-lock.json",
@@ -136,13 +136,13 @@
   "files": [
     {
       "path": "install/cli.mjs",
-      "sha256": "a43656708aeda0c27acf0b1085ade711d6ba098d30038ef768ed820fb88763f2",
-      "size": 66693
+      "sha256": "28580c11ba46e1bbd6cb448442faf2f87754a5e2cef367507aa2654eb2b60036",
+      "size": 66774
     },
     {
       "path": "install/cli.ts",
-      "sha256": "75a1c56c3b4a97e470b2a62c00af44f7032014066fd4f54a62a90d627fa43670",
-      "size": 66486
+      "sha256": "bf46a1d0279255215fd52ceccfc393495c5e05602c86a5e3dd7513a1aa3777dd",
+      "size": 66567
     },
     {
       "path": "install/commands.mjs",
@@ -156,13 +156,13 @@
     },
     {
       "path": "install/config-edit.mjs",
-      "sha256": "04e15dbae77f00f0673c453ecf11d3f5849b32bbcdd2e002868ce09c2c95b653",
-      "size": 7139
+      "sha256": "8afce0883b6ec3fc208146b1fb0bd1d6b9011ffaf143e0413f8622d6b7b251f2",
+      "size": 9287
     },
     {
       "path": "install/config-edit.ts",
-      "sha256": "a93d2de71cffe1cded3cd559b4cb57c5b0e098a99b803a84743117099fa8be82",
-      "size": 7441
+      "sha256": "ffefda217b29ca6993351953201587e895cb7c7242e38eaaf96cd814e9b5fc17",
+      "size": 9510
     },
     {
       "path": "install/install_lock.py",
@@ -211,13 +211,13 @@
     },
     {
       "path": "install/profile.mjs",
-      "sha256": "3958f0ba1fbde56f70978f6d7e491b14c6c3959925979918f67059731930e6a4",
-      "size": 12338
+      "sha256": "c473311f747677c4ea23666769e7b1032f6e6af7361faa9b12fa87713f25b905",
+      "size": 12446
     },
     {
       "path": "install/profile.ts",
-      "sha256": "9ba9f00158c550110e99ef6da1a3111fa2731ed2944f4a743f5432c845826ed4",
-      "size": 12247
+      "sha256": "14c82601bffae642f4c7c86e0c7ffdda79b1413ccbbfcf9e8855b6295ae16327",
+      "size": 12351
     },
     {
       "path": "node_modules/jsonc-parser/CHANGELOG.md",

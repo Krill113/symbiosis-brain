@@ -9,6 +9,8 @@ export interface JsonChange {
   identity?: string;
   beforeIdentity?: string;
   afterIdentity?: string;
+  afterContent?: string;
+  baseContent?: string | null;
 }
 
 export class ConfigConflict extends Error {
@@ -46,6 +48,27 @@ export function applyJsonChange(text: string, change: JsonChange, direction: 'fo
   const expected = direction === 'forward' ? change.before : change.after;
   const desired = direction === 'forward' ? change.after : change.before;
   if (equal(value, desired)) return text;
+  if (direction === 'reverse' && expected === undefined && desired !== undefined && Array.isArray(parent)
+    && identity && (change.path.at(-2) === 'plugin' || change.path.at(-2) === 'plugins')) {
+    const path = change.path.slice(0, -1);
+    const snapshot = change.afterContent === undefined ? undefined : resolvePath(parseConfig(change.afterContent), path).value;
+    const index = change.path.at(-1);
+    const identities = parent.map(item => arrayIdentity(item, path.at(-1)));
+    // The historic index is a gap, not the current occupant. Only insert into the proven array postimage.
+    if (!Array.isArray(snapshot) || !equal(parent, snapshot) || typeof index !== 'number' || index < 0 || index > parent.length
+      || identities.includes(identity) || new Set(identities).size !== identities.length) throw new ConfigConflict(change.path, 'array-insertion-ambiguous');
+    const array = findNodeAtLocation(parseTree(text, [], { allowTrailingComma: true })!, path)!;
+    const next = array.children?.[index];
+    const previous = array.children?.[index - 1];
+    const source = change.baseContent;
+    if (!source || !equal(resolvePath(parseConfig(source), change.path).value, desired))
+      throw new ConfigConflict(change.path, 'array-original-ambiguous');
+    const original = findNodeAtLocation(parseTree(source, [], { allowTrailingComma: true })!, change.path);
+    if (!original) throw new ConfigConflict(change.path, 'array-original-missing');
+    const encoded = source.slice(original.offset, original.offset + original.length);
+    return applyEdits(text, [{ offset: next?.offset ?? (previous ? previous.offset + previous.length : array.offset + 1),
+      length: 0, content: next ? `${encoded}, ` : previous ? `, ${encoded}` : encoded }]);
+  }
   if (strict && !equal(value, expected)) throw new ConfigConflict(change.path, 'value-changed');
   if (Array.isArray(parent) && desired === undefined) {
     return removeArrayElement(text, change.path.slice(0, -1), Number(key));
@@ -87,8 +110,9 @@ export function validateHostConfig(text: string): Record<string, unknown> {
 
 export function changeFromCurrent(text: string, path: (string | number)[], after: unknown, identity?: string, afterIdentity?: string): JsonChange {
   const config = parseConfig(text);
-  const { value } = resolvePath(config, path, identity);
-  return { path, before: value, after, ...(identity ? { identity, beforeIdentity: identity } : {}), ...(afterIdentity ? { afterIdentity } : {}) };
+  const { parent, key, value } = resolvePath(config, path, identity);
+  const actualPath = after === undefined && Array.isArray(parent) ? [...path.slice(0, -1), key] : path;
+  return { path: actualPath, before: value, after, ...(identity ? { identity, beforeIdentity: identity } : {}), ...(afterIdentity ? { afterIdentity } : {}) };
 }
 
 export function isJsonChangeInstalled(text: string, change: JsonChange): boolean {
@@ -110,6 +134,7 @@ function nodeAtChange(text: string, change: JsonChange) {
     const parent = findNodeAtLocation(root, change.path.slice(0, -1));
     if (parent?.type === 'array' && parent.children) {
       const resolved = resolvePath(parseConfig(text), change.path, identity);
+      if (change.after === undefined && arrayIdentity(resolved.value, change.path.at(-2)) !== identity) return undefined;
       return parent.children[Number(resolved.key)];
     }
   }

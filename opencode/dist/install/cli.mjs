@@ -951,7 +951,7 @@ export async function reverseTarget(operations, observed) {
             try {
                 if (operation.afterContent && hasJsonChangeCommentDrift(operation.afterContent, current, operationChange(operation)))
                     return { status: 'conflict', target, content: current, reason: 'comment-changed-on-owned-json-node' };
-                current = applyJsonChange(current, operationChange(operation), 'reverse');
+                current = applyJsonChange(current, { ...operationChange(operation), afterContent: operation.afterContent, baseContent: operation.baseContent }, 'reverse');
                 validateHostConfig(current);
             }
             catch (error) {

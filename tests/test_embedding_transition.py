@@ -359,6 +359,31 @@ def test_stale_engine_cannot_query_or_write_after_model_change(legacy_vault, mon
         reader.close()
 
 
+def test_full_rebuild_rejects_a_concurrent_note_change(legacy_vault, monkeypatch):
+    from symbiosis_brain.storage import Storage
+
+    _, db_path = legacy_vault
+    reader, writer = Storage(db_path), Storage(db_path)
+    try:
+        engine = search.SearchEngine(reader)
+        search._load_vector_extension(writer._conn)
+        embed = search._embed_documents
+
+        def edit(texts, model):
+            with writer.transaction('IMMEDIATE'):
+                writer._conn.execute("UPDATE notes SET content='new text' WHERE path='wiki/fruit.md'")
+                writer._conn.execute("DELETE FROM notes_vec WHERE path='wiki/fruit.md'")
+            return embed(texts, model)
+
+        monkeypatch.setattr(search, '_embed_documents', edit)
+        with pytest.raises(RuntimeError, match='changed'):
+            engine.index_all()
+        assert not reader._conn.execute("SELECT 1 FROM notes_vec WHERE path='wiki/fruit.md'").fetchone()
+    finally:
+        writer.close()
+        reader.close()
+
+
 def test_model_is_rechecked_after_embedding_before_vector_write(legacy_vault, monkeypatch):
     from symbiosis_brain.storage import Storage
 
@@ -400,6 +425,105 @@ def test_full_sync_does_not_report_embeddings_when_engine_is_stale(legacy_vault,
     monkeypatch.setattr(action_rules, "compile_action_rules", lambda *_: None)
     response = asyncio.run(server.call_tool("brain_sync", {"full": True}))[0].text
     assert json.loads(response.removeprefix("Sync complete: "))["repaired"]["embedded"] == 0
+
+
+def _change_note_with_stable_control(vault, db_path):
+    from symbiosis_brain.storage import Storage
+    from symbiosis_brain.sync import VaultSync
+
+    (vault / "wiki" / "stable.md").write_text("# Stable\n\nSynthetic unchanged note.\n", encoding="utf-8")
+    store = Storage(db_path)
+    try:
+        VaultSync(vault, store).sync_all()
+        search.SearchEngine(store).index_all()
+        stable = dict(state(store)[1])["wiki/stable.md"]
+    finally:
+        store.close()
+    (vault / "wiki" / "fruit.md").write_text("# Fruit\n\nReplacement satsuma.\n", encoding="utf-8")
+    return stable
+
+
+@pytest.mark.parametrize("startup", [True, False])
+def test_sync_without_sqlite_vec_recovers_dirty_paths(legacy_vault, monkeypatch, startup):
+    import asyncio
+    import sqlite3
+
+    from symbiosis_brain import action_rules, server
+    from symbiosis_brain.storage import Storage
+
+    vault, db_path = legacy_vault
+    monkeypatch.setenv("SYMBIOSIS_BRAIN_KEEP_LEGACY_BGE", "1")
+    monkeypatch.setenv("SYMBIOSIS_BRAIN_EMBED_MODEL", BGE)
+    monkeypatch.setattr(action_rules, "compile_action_rules", lambda *_: None)
+    server._init(vault)  # Commit BGE rollback provenance before testing sync recovery.
+    if startup:
+        server._storage.close()
+    stable = _change_note_with_stable_control(vault, db_path)
+    load = search._load_vector_extension
+    offline = True
+
+    def load_vec(conn):
+        if offline:
+            raise sqlite3.OperationalError("synthetic sqlite-vec unavailable")
+        load(conn)
+
+    monkeypatch.setattr(search, "_load_vector_extension", load_vec)
+    if startup:
+        server._init(vault)
+    else:
+        response = asyncio.run(server.call_tool("brain_sync", {}))[0].text
+        assert "vector_index_degraded" in response
+    assert [n["path"] for n in server._search.search_fts("satsuma")] == ["wiki/fruit.md"]
+    assert server._storage.get_schema_version(search.TRANSITION_DIRTY_KEY) == 1
+    assert "disabled (FTS only)" in asyncio.run(server.call_tool("brain_status", {}))[0].text
+    offline = False
+    reader = Storage(db_path)
+    try:
+        assert search.SearchEngine(reader).search_vector("satsuma") == []
+    finally:
+        reader.close()
+    server._storage.close()
+
+    vector = [0.0, 1.0] + [0.0] * 382
+    monkeypatch.setattr(search, "_embed_documents", lambda texts, model: [vector for _ in texts])
+    monkeypatch.setattr(search, "_embed_query", lambda text, model: vector)
+    server._init(vault)
+    assert server._storage.get_schema_version(search.TRANSITION_DIRTY_KEY) is None
+    assert dict(state(server._storage)[1])["wiki/stable.md"] == stable
+    hits = {n["path"]: n["_distance"] for n in server._search.search_vector("satsuma")}
+    assert hits["wiki/fruit.md"] == 0.0 < hits["wiki/stable.md"]
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_brain_sync_never_serves_stale_vectors_when_embedding_fails(legacy_vault, monkeypatch, full):
+    import asyncio
+
+    from symbiosis_brain import action_rules, server
+    from symbiosis_brain.storage import Storage
+
+    vault, db_path = legacy_vault
+    monkeypatch.setenv("SYMBIOSIS_BRAIN_KEEP_LEGACY_BGE", "1")
+    monkeypatch.setenv("SYMBIOSIS_BRAIN_EMBED_MODEL", BGE)
+    server._init(vault)
+    stable = _change_note_with_stable_control(vault, db_path)
+    monkeypatch.setattr(action_rules, "compile_action_rules", lambda *_: None)
+
+    def unavailable(*args):
+        raise OSError("synthetic document weights unavailable")
+
+    monkeypatch.setattr(search, "_embed_documents", unavailable)
+    response = asyncio.run(server.call_tool("brain_sync", {"full": full}))[0].text
+    reader = Storage(db_path)
+    try:
+        engine = search.SearchEngine(reader)
+        assert state(reader) == (BGE, [("wiki/stable.md", stable)])
+        assert [n["path"] for n in engine.search_fts("satsuma")] == ["wiki/fruit.md"]
+        assert [n["path"] for n in engine.search_vector("satsuma")] == ["wiki/stable.md"]
+        assert "vector" in response.lower() and "degraded" in response.lower()
+        status = asyncio.run(server.call_tool("brain_status", {}))[0].text
+        assert "degraded" in status.lower() and "no (path drift)" in status
+    finally:
+        reader.close()
 
 
 def test_model_check_and_knn_use_one_read_snapshot(legacy_vault, monkeypatch):

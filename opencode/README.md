@@ -154,7 +154,7 @@ its existing system hook because its message hook also feeds saved summaries.
 
 ## Update, repair, disable and remove
 
-For managed 0.8.0 installations use [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.8.1/docs/updating-brain.md). For a manual macOS connection use the [manual update guide](../docs/updating-brain.md#manual-opencode-on-macos). For the first update from 0.7.7 use the [one-time command](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md). The updater stops on unverified OpenCode ownership or configuration.
+For managed 0.8.0 installations use [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.8.1/docs/updating-brain.md). For a manual macOS connection use the [manual update guide](../docs/updating-brain.md#manual-opencode-on-macos). For 0.7.x, follow the [earlier version instructions](../docs/updating-brain.md#other-installations) first. The updater stops on unverified OpenCode ownership or configuration.
 
 For a separate repair, use `symbiosis-brain setup opencode --vault <existing-vault> --repair`. Repeat explicit `--config-dir` / `--node` arguments if used at installation. Quit OpenCode before repairing and restart afterwards.
 Use `symbiosis-brain uninstall opencode` to disable/remove this adapter; unqualified `uninstall` retains the existing Claude-client behavior.

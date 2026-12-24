@@ -119,11 +119,13 @@ def _run_impl(command: str, args: argparse.Namespace) -> int:
         # Resolving a venv symlink can select the base interpreter without Brain.
         python = str(Path(sys.executable).absolute())
         package = Path(str(files("symbiosis_brain"))).resolve()
+        # The manual Mac server can launch from an untrusted project directory.
+        python_flags = ["-I"] if sys.platform == "darwin" else []
         input_data = {
             "configDir": str(config_dir.resolve()), "artifactDir": str(artifact.resolve()),
             "pythonExe": python, "vault": str(vault), "packageDir": str(package),
             "skillsDir": str(skills.resolve()),
-            "mcpCommand": [python, "-c", "from symbiosis_brain.install_cli import main; main()", "serve", "--vault", str(vault)],
+            "mcpCommand": [python, *python_flags, "-c", "from symbiosis_brain.install_cli import main; main()", "serve", "--vault", str(vault)],
         }
         if sys.platform == "darwin" and command == "install":
             print("OpenCode automatic setup and repair require Windows. No configuration changed.", file=sys.stderr)

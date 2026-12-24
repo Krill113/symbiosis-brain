@@ -33,7 +33,7 @@ uv tool install --force 'symbiosis-brain==0.8.1'
 symbiosis-brain --version
 ```
 
-This replaces the tool and sets a new exact pin. Do not use it to bypass a blocked managed update or replace an editable install. Preserve working MCP and skills entries. [Review the OpenCode 2 example](../opencode/README.md#macos-manual-setup) to check paths and optionally try experimental hints; printing it is not an update. Restore the original installation and settings if needed, keeping shared clients on compatible versions. Follow the restart checks above.
+This replaces the tool and sets a new exact pin. Do not use it to bypass a blocked managed update or replace an editable install. Preserve working MCP and skills entries. In an old manual registration using the package's `python -c` launcher, insert `-I` as a separate argument just before `-c` to isolate imports from the workspace. Keep the same virtual environment's Python path, vault and other settings. [Review the OpenCode 2 example](../opencode/README.md#macos-manual-setup) to check paths and optionally try experimental hints; printing it is not an update. Restore the original installation and settings if needed, keeping shared clients on compatible versions. Follow the restart checks above.
 
 ## Other installations
 

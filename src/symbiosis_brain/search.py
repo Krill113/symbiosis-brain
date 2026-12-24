@@ -582,34 +582,6 @@ def _load_vector_extension(conn: sqlite3.Connection) -> None:
         conn.enable_load_extension(False)
 
 
-@contextmanager
-def invalidate_vectors_during_sync(storage: Storage):
-    """Make changed vectors durably missing, even if startup cannot re-embed."""
-    if "notes_vec" not in storage.list_tables():
-        yield
-        return
-    conn = storage._conn
-    _load_vector_extension(conn)
-    triggers = (
-        ("insert", "INSERT ON main.notes", "new.path"),
-        ("delete", "DELETE ON main.notes", "old.path"),
-        # For a rename, keep the old vector for move_vec, not any old destination row.
-        ("update", "UPDATE OF path, title, content ON main.notes "
-         "WHEN old.path IS NOT new.path OR old.title IS NOT new.title OR old.content IS NOT new.content", "new.path"),
-    )
-    installed = []
-    try:
-        for name, event, path in triggers:
-            name = f"startup_vec_{name}"
-            conn.execute(f"CREATE TEMP TRIGGER {name} AFTER {event} "
-                         f"BEGIN DELETE FROM notes_vec WHERE path={path}; END")
-            installed.append(name)
-        yield
-    finally:
-        for name in installed:
-            conn.execute(f"DROP TRIGGER temp.{name}")
-
-
 def _create_vector_table(conn: sqlite3.Connection, dim: int) -> None:
     conn.execute(f"""
         CREATE VIRTUAL TABLE IF NOT EXISTS notes_vec USING vec0(
@@ -889,6 +861,11 @@ class SearchEngine:
         with self.storage.transaction("IMMEDIATE"):
             if not self._can_write_vectors():
                 return 0
+            # Embedding happens outside the transaction; another sync may have invalidated a row.
+            snapshot = {n['path']: (n['title'], n['content']) for n in notes}
+            current = conn.execute('SELECT path, title, content FROM notes')
+            if snapshot != {path: (title, content) for path, title, content in current}:
+                raise RuntimeError('Notes changed during full vector rebuild; retry sync')
             conn.execute("DELETE FROM notes_vec")
             conn.executemany("INSERT INTO notes_vec (path, embedding) VALUES (?, ?)", rows)
         return len(rows)

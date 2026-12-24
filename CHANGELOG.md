@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] — 2026-12-24
+
+See the [0.8.1 update guide](https://github.com/Krill113/symbiosis-brain/blob/v0.8.1/docs/updating-brain.md) before upgrading from 0.8.0.
+
+- Multilingual E5 replaces the legacy BGE default, including old explicit BGE settings. Brain checks embeddings before switching the index and reports the active model and pending transitions.
+- OpenCode recognizes legacy and native profile layouts, preserves external entries, and protects unrelated JSONC edits during repair and removal.
+- Manual macOS setup prints an OpenCode 2 example with an optional, experimental memory plugin. Live hint delivery on macOS is not verified.
+
 ## [0.8.0] — 2026-12-23
 
 See the [0.8.0 update guide](https://github.com/Krill113/symbiosis-brain/blob/v0.8.0/docs/updating-brain.md) before upgrading from 0.7.10.

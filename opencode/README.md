@@ -72,8 +72,9 @@ Do not run two active recall implementations in the same project.
 
 ## macOS manual setup
 
-This connects the memory tools and skills, not the plugin, TUI or automatic hints.
-It does not require the Node installer. With `uv` available, for a **new** installation run:
+For OpenCode 2, the example includes memory tools, skills and an **optional experimental plugin** for automatic hints. The installer does not change your Mac profile, install a TUI or register commands. E5 search and migration were tested on Apple Silicon, but delivery of hints in a live Mac session has not been verified. You can use memory tools without the plugin.
+
+With `uv` available, for a **new** installation run:
 
 ```sh
 uv tool install symbiosis-brain
@@ -81,21 +82,11 @@ symbiosis-brain init-vault --vault "$HOME/symbiosis-brain-vault"
 symbiosis-brain setup opencode --vault "$HOME/symbiosis-brain-vault"
 ```
 
-Already have Brain? Run only the last command with the actual vault. On macOS
-this command prints a JSON fragment and exits with status 2 because it **did not
-install** anything. If there is no fragment, resolve the reported error first.
-Don't copy the Python executable or redirect output over your configuration.
+Already connected manually? [Update the package first](../docs/updating-brain.md#manual-opencode-on-macos). Run just the last command with the actual vault to print the example. Exit code 2 **with a fragment** means nothing was installed automatically. If there is no fragment, resolve the error first. Never copy a Python binary or redirect this output over your configuration.
 
-1. Back up the active OpenCode profile's `opencode.json` or `opencode.jsonc`
-   (normally under `~/.config/opencode`). With permission, merge just the
-   `mcp.symbiosis-brain` entry and append the new path once to `skills.paths`.
-   Preserve other entries and comments. Stop if a different Brain connection
-   already exists. In a new profile the fragment can be the whole file.
-2. Restart OpenCode. Ask the agent to call `brain_status`, confirm `Ready: yes`
-   and the expected vault, then load `brain-init`. `doctor opencode` checks
-   managed installation records, not this manual connection.
-3. To undo, remove only the entry and path you added and restart. After changing
-   Python environments, regenerate the fragment and review the paths again.
+1. Back up the active `opencode.json` or `opencode.jsonc`. With permission, add only missing entries. For a new OpenCode 2 profile use `mcp.servers.symbiosis-brain` and append the packaged skills path once to `skills`. Keep existing working registrations (including flat `mcp` and `skills.paths`), comments, environment and timeouts. Stop if the interpreter or vault differs.
+2. To try automatic hints, append the **single entry** in `plugins` to the active user profile. This loads local code and can send relevant note excerpts to your configured model. Only use the directory from your trusted installation. If Brain already appears in `plugin`, `plugins` or an auto-loaded plugin directory, do not add another copy. This is not a managed installation and does not grant automatic cross-project access.
+3. Fully restart OpenCode. Check `brain_status` for the expected vault, version and index, then check an ordinary question as described below. `doctor opencode` checks managed records, not this manual connection. To undo the change, remove only the entries you added and restart.
 
 ## Verify and use
 
@@ -163,7 +154,7 @@ its existing system hook because its message hook also feeds saved summaries.
 
 ## Update, repair, disable and remove
 
-From 0.7.8 use [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.8.0/docs/updating-brain.md). For the first update from 0.7.7 use the [one-time command](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md). The updater stops on unverified OpenCode ownership or configuration.
+For managed 0.8.0 installations use [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.8.1/docs/updating-brain.md). For a manual macOS connection use the [manual update guide](../docs/updating-brain.md#manual-opencode-on-macos). For the first update from 0.7.7 use the [one-time command](https://github.com/Krill113/symbiosis-brain/blob/v0.7.8/docs/updating-brain.md). The updater stops on unverified OpenCode ownership or configuration.
 
 For a separate repair, use `symbiosis-brain setup opencode --vault <existing-vault> --repair`. Repeat explicit `--config-dir` / `--node` arguments if used at installation. Quit OpenCode before repairing and restart afterwards.
 Use `symbiosis-brain uninstall opencode` to disable/remove this adapter; unqualified `uninstall` retains the existing Claude-client behavior.

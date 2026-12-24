@@ -546,6 +546,17 @@ def packaged_helper(tmp_path):
     return builder._package_helper(tmp_path, builder.MANIFEST.read_bytes())
 
 
+def test_release_helper_rejects_wrong_baseline_and_target(tmp_path):
+    from tools import build_update_helper as builder
+
+    wrong_wheel = tmp_path / builder.OLD_WHEEL
+    wrong_wheel.write_bytes(b'not the official wheel')
+    with pytest.raises(ValueError, match='not the official'):
+        builder.build_manifest(wrong_wheel)
+    with pytest.raises(ValueError, match='release tag'):
+        builder.verify_release('v0.8.0', [], tmp_path / 'symbiosis-brain-update-v0.8.1.pyz')
+
+
 def test_release_helper_rejects_stale_manifest(tmp_path, monkeypatch):
     from tools import build_update_helper as builder
 
@@ -605,45 +616,56 @@ def test_verify_opencode_release_transition(tmp_path, case):
     from dataclasses import replace
 
     from symbiosis_brain.update.adapters import verify_opencode
-    from symbiosis_brain.update.inventory import Connection, Resource, bundled_manifest
+    from symbiosis_brain.update.inventory import Connection, Group, ProfileRoots, Resource, bundled_manifest
+    from symbiosis_brain.update.runner import verify_existing
 
     m = bundled_manifest()
-    assert (m.starting_version, m.target) == ('0.7.10', '0.8.0')
+    assert (m.starting_version, m.target) == ('0.8.0', '0.8.1')
     changed = {key for key in m.adapter_files['opencode'] if m.sources[key].old != m.sources[key].target}
-    assert 'skills/brain-init/SKILL.md' in changed
-    assert not any(key.startswith('opencode/') for key in changed)
+    assert 'opencode/server.ts' in changed
     paths = [tmp_path / 'command' / f'{name}.md' for name in ('brain-init', 'brain-save', 'brain-sync')]
     if case != 'unowned':
         paths.append(tmp_path / 'tui.json')
     c = Connection('opencode', tmp_path, tmp_path / 'opencode.jsonc',
                    resources=[Resource(path, path, 'owned') for path in paths],
                    opencode_repair=case == 'repair')
+    if case == 'official':
+        from symbiosis_brain.update.inventory import Runtime
+
+        installed = Runtime(tmp_path, tmp_path / 'python', tmp_path / 'base-python', '3.13.12',
+                            tmp_path / 'package', m.target, 'pip-venv')
+        c.runtime = installed
+        c.opencode_receipt_refresh = True
+        verify_opencode(c, m, allow_repair=True)
+        group = Group((installed,), (c,), tuple(c.resources), ())
+        roots = ProfileRoots(home=tmp_path)
+        assert verify_existing(group, m, roots).state == 'needs_action'
+        c.opencode_receipt_refresh = False
+        assert verify_existing(group, m, roots).state == 'no_change'
+        return
     if case == 'other-version':
         # A future release that changes the plugin needs an explicit upgrade path.
         key = 'opencode/install/cli.mjs'
         changed_plugin = replace(m.sources[key], target='0' * 64)
-        m = replace(m, target='0.8.1', sources=m.sources | {key: changed_plugin})
+        m = replace(m, target='0.8.2', sources=m.sources | {key: changed_plugin})
     if case in {'entrypoint', 'missing-hash'}:
         key = 'opencode/server.ts' if case == 'entrypoint' else 'opencode/tui.tsx'
         changed = replace(m.sources[key], old=None if case == 'missing-hash' else '0' * 64)
         m = replace(m, sources=m.sources | {key: changed})
-    if case == 'official':
-        verify_opencode(c, m)
-    else:
-        with pytest.raises(ValueError):
-            verify_opencode(c, m, allow_repair=True)
+    with pytest.raises(ValueError):
+        verify_opencode(c, m, allow_repair=True)
 
 
 def test_helper_manifest_contract(tmp_path, packaged_helper):
     with zipfile.ZipFile(packaged_helper) as z:
         assert any(p.endswith('/jsonc-parser/LICENSE.md') for p in z.namelist())
-        m = json.loads(z.read('symbiosis_brain/data/update-v0.8.0.json'))
-    assert (m['starting_version'], m['target']) == ('0.7.10', '0.8.0')
-    assert m['old_wheel_sha256'] == 'a0dbba2637097c46aa0b188afbc95f16ba473ae910c0e5dad1aefc3344c44a83'
+        m = json.loads(z.read('symbiosis_brain/data/update-v0.8.1.json'))
+    assert (m['starting_version'], m['target']) == ('0.8.0', '0.8.1')
+    assert m['old_wheel_sha256'] == 'a7bdbe596d8584aeb5d2c3dda23e6b90f1bbc2e3d1f32f6c400645aae7c5467d'
     assert m['sources']['skills/brain-autolearn/references/action-rule-recipe.md']['old']
-    # This release keeps the directory registration and does not rewrite its receipt.
-    for key in ('opencode/server.ts', 'opencode/tui.tsx'):
-        assert m['sources'][key]['old'] == m['sources'][key]['target']
+    # The changed server requires an explicit receipt migration before managed upgrades.
+    assert m['sources']['opencode/server.ts']['old'] != m['sources']['opencode/server.ts']['target']
+    assert m['sources']['opencode/tui.tsx']['old'] == m['sources']['opencode/tui.tsx']['target']
     root = tmp_path / 'empty-home'
     root.mkdir()
     before = snapshot(tmp_path)

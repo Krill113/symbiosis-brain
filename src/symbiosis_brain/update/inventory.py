@@ -107,7 +107,9 @@ class Connection:
     blockers: list[Issue] = field(default_factory=list)
     registered_vault: Path | None = None
     opencode_repair: bool = False
-    hook_runtime_only: bool = False  # Registration evidence only, not updater ownership.
+    hook_runtime_only: bool = False
+    opencode_receipt_refresh: bool = False
+    opencode_python: tuple = ()  # Registration evidence only, not updater ownership.
 
 
 @dataclass(frozen=True)
@@ -140,7 +142,10 @@ def _unique_pairs(pairs: list[tuple[str, object]]) -> dict:
 
 
 def _json(raw: bytes | str) -> dict:
-    return _mapping(json.loads(raw, object_pairs_hook=_unique_pairs))
+    def reject_constant(value: str):
+        raise ValueError(f"not a JSON number: {value}")
+
+    return _mapping(json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=reject_constant))
 
 
 def _strings(value: object) -> tuple[str, ...]:
@@ -169,7 +174,25 @@ def load_manifest(path: Path) -> Manifest:
 
 
 def bundled_manifest() -> Manifest:
-    return _parse_manifest(files("symbiosis_brain").joinpath("data", "update-v0.8.0.json").read_bytes())
+    return _parse_manifest(files("symbiosis_brain").joinpath("data", "update-v0.8.1.json").read_bytes())
+
+
+
+def _receipt_release(m: Manifest) -> bool:
+    return (m.starting_version, m.target) == ("0.8.0", "0.8.1")
+
+
+def _verify_receipt_release(m: Manifest) -> None:
+    official = bundled_manifest()
+
+    def payload(manifest):
+        return {p: manifest.sources[p] for p in manifest.adapter_files["opencode"] if p.startswith("opencode/")}
+
+    sources = payload(m)
+    server, tui = (sources.get(p) for p in ("opencode/server.ts", "opencode/tui.tsx"))
+    if (sources != payload(official) or server is None or tui is None or not server.old or not tui.old
+            or server.old == server.target or tui.old != tui.target):
+        raise ValueError("OpenCode receipt refresh requires the verified 0.8.0 → 0.8.1 payload")
 
 
 def _parse_manifest(raw: bytes) -> Manifest:
@@ -554,23 +577,35 @@ def _connection(m: Manifest, roots: ProfileRoots, adapter: str, profile: Path, s
         command = spec.get("command")
         if adapter == "opencode":
             c.argv = _strings(command)
-            if not c.argv or spec.get("type") != "local" or spec.get("enabled") is not True:
-                raise ValueError("not an enabled local OpenCode binding")
+            if not c.argv or spec.get("type") != "local":
+                raise ValueError("not a local OpenCode binding")
             command, *args = c.argv
         else:
             args = list(_strings(spec.get("args", [])))
             if not isinstance(command, str) or spec.get("type", "stdio") != "stdio":
                 raise ValueError("unsupported non-stdio or missing command")
             c.argv = (command, *args)
-        env = _mapping(spec.get("environment" if adapter == "opencode" else "env", {}))
-        if any(key in env for key in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "PYTHONUSERBASE", "PYTHONSTARTUP")):
-            raise ValueError("custom Python environment overrides")
         portable = args[:2] == ["-c", _PORTABLE_SERVER] and adapter == "opencode"
         if portable:
             args = args[2:]
         if len(args) != 3 or args[:2] != ["serve", "--vault"]:
             raise ValueError("expected a serve --vault registration")
         c.vault = _abs(args[2])
+        env = _mapping(spec.get("environment" if adapter == "opencode" else "env", {}))
+        unsafe = {"PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "PYTHONUSERBASE", "PYTHONSTARTUP"}
+        if adapter == "opencode":
+            if (spec.get("enabled", _receipt_release(m)) is not True
+                    or (_receipt_release(m) and spec.get("disabled", False) is not False)):
+                raise ValueError("not an enabled local OpenCode binding (disabled or conflicting flags)")
+            if _receipt_release(m):
+                unsafe |= {"PATH", "PATHEXT", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES",
+                           "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH", "PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"}
+                if ({"cwd", "workingDirectory", "working_directory", "env"} & spec.keys()
+                        or any(not isinstance(value, str) for value in env.values())):
+                    raise ValueError("unsupported OpenCode working-directory or environment override")
+        env_keys = {key.upper() for key in env} if adapter == "opencode" and _receipt_release(m) else env.keys()
+        if unsafe & env_keys:
+            raise ValueError("custom Python environment overrides")
         if not c.vault.is_dir():
             c.blockers.append(Issue("vault-unavailable", c.vault))
         elif _first_link(c.vault) is not None:
@@ -814,22 +849,80 @@ def _codex(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
         yield c
 
 
+def _opencode_duplicate_plugin(plugins: list, owned: list, artifact: Path, entrypoint: str) -> bool:
+    paths = (artifact, artifact / entrypoint)
+    aliases = {os.path.normcase(str(p)) for p in paths} | {os.path.normcase(p.as_uri()) for p in paths}
+    for plugin in plugins:
+        if plugin is owned:
+            continue
+        spec = plugin[0] if isinstance(plugin, list) and plugin else plugin
+        if (isinstance(spec, str) and (os.path.normcase(os.path.normpath(spec)) in aliases
+                                      or os.path.normcase(spec.rstrip('/')) in aliases)):
+            return True
+    return False
+
+
+def _opencode_python_identity(runtime: Runtime) -> tuple:
+    return tuple((path.resolve(strict=True), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                 for path in (runtime.python, runtime.base_python) for st in (path.stat(),))
+
+
+def _verify_opencode_receipt_targets(receipt, operations, source: Path, profile: Path, name: str) -> None:
+    commands = {str(profile / "command" / f"{cmd}.md") for cmd in ("brain-init", "brain-save", "brain-sync")}
+    tui = str(profile / "tui.json")
+    targets = _strings(receipt.get("targetManifest"))
+    if (set(targets) != {str(source), tui, *commands} or len(targets) != 5
+            or not isinstance(receipt.get("installedAt"), str) or not isinstance(receipt.get("transactionId"), str)
+            or {op.get("target") for op in operations} != set(targets)):
+        raise ValueError("OpenCode receipt has incomplete or non-stock targets")
+    backups = profile / ".symbiosis-brain-install/backups"
+    for op in operations:
+        if "backup" in op:
+            backup = _abs(op["backup"])
+            if backup.parent != backups or _first_link(backup) is not None:
+                raise ValueError("unsafe OpenCode receipt backup path")
+        target = op["target"]
+        if op.get("kind") == "file":
+            if target not in commands and op.get("before") is not None:
+                raise ValueError("non-stock OpenCode receipt file operation")
+            continue
+        path = op.get("path")
+        if op.get("kind") != "json" or not isinstance(path, list) or target in commands:
+            raise ValueError("invalid OpenCode receipt operation")
+        if path == ["plugin"] or (target != tui and path in (["mcp"], ["mcp", name], ["skills"], ["skills", "paths"])):
+            continue
+        if (path[:-1] in (["plugin"], ["skills", "paths"]) and type(path[-1]) is int and path[-1] >= 0
+                and (target != tui or path[0] == "plugin")):
+            continue
+        raise ValueError("non-stock OpenCode receipt JSON operation")
+
+
 def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
     state = profile / ".symbiosis-brain-install"
     receipt_path = state / "receipt.json"
     journal = state / "journal.json"
-    receipt = _object(receipt_path)
+    raw_receipt = _optional(receipt_path)
+    receipt = {} if raw_receipt is None else _json(raw_receipt)
+    refresh = _receipt_release(m)
     raw = _optional(source)
     if raw is None:
         if receipt or _lstat(journal) is not None:
             raise ValueError("OpenCode receipt/journal without a readable configuration")
         return
     config = _jsonc(raw, roots, profile) if source.suffix == ".jsonc" else _json(raw)
-    entries = list(_entries(config.get("mcp")))
-    if not entries and (receipt or _lstat(journal) is not None):
+    mcp = config.get("mcp")
+    entries = list(_entries(mcp))
+    nested = list(_entries(mcp["servers"])) if refresh and isinstance(mcp, dict) and isinstance(mcp.get("servers"), dict) else []
+    entries.extend(nested)
+    if not entries and (raw_receipt is not None or _lstat(journal) is not None):
         raise ValueError("OpenCode receipt/journal without an identifiable binding")
     for name, spec in entries:
         c = _connection(m, roots, "opencode", profile, source, name, spec)
+        if refresh and (raw_receipt is None or nested):
+            c.blockers.append(Issue("opencode-unmanaged-profile", source,
+                                    "Use the existing profile's supported update procedure; no automatic adoption."))
+            yield c
+            continue
         for path in (source, receipt_path, journal, profile / "tui.json", profile / "tui.jsonc"):
             _track(c, path)
         if _lstat(journal) is not None:
@@ -845,7 +938,7 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
             expected_skills = str(package / "skills")
             migration = (m.starting_version, m.target) == ("0.7.5", "0.7.6")
             same_directory = m.starting_version in {"0.7.6", "0.7.7"} or (m.starting_version, m.target) in {
-                ("0.7.8", "0.7.9"), ("0.7.9", "0.7.10"), ("0.7.10", "0.8.0"),
+                ("0.7.8", "0.7.9"), ("0.7.9", "0.7.10"), ("0.7.10", "0.8.0"), ("0.8.0", "0.8.1"),
             }
             contract = migration or same_directory
             artifact = package / "opencode"
@@ -858,6 +951,22 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
             legacy = registration == str(server_path)
             if not legacy and (not contract or registration != str(artifact)):
                 raise ValueError("unexpected OpenCode server registration")
+            if refresh:
+                _verify_receipt_release(m)
+                if (spec.get("enabled") is not True or c.argv[1:3] != ("-c", _PORTABLE_SERVER)
+                        or len(entries) != 1 or source.name not in {"opencode.json", "opencode.jsonc"}):
+                    raise ValueError("unsupported or ambiguous managed OpenCode binding")
+                lock = state / "lock"
+                info = _lstat(lock)
+                if _first_link(lock) is not None or info is None or not stat.S_ISREG(info.st_mode):
+                    raise ValueError("OpenCode installer lock is missing or unsafe")
+                for alternate in ({profile / "opencode.json", profile / "opencode.jsonc", profile / "tui.jsonc"} - {source}):
+                    if _lstat(alternate) is not None:
+                        raise ValueError(f"competing OpenCode configuration: {alternate}")
+                if len(owned_plugin) != 1 or _opencode_duplicate_plugin(plugin, owned_plugin[0], artifact, "server.ts"):
+                    raise ValueError("ambiguous OpenCode server plugin registration")
+                c.opencode_python = _opencode_python_identity(c.runtime)
+            pending_refresh = False
             if contract:
                 if (legacy and (same_directory or _newer_than_target(c.runtime, m))
                         or migration and not legacy and c.runtime.version == m.starting_version):
@@ -865,13 +974,20 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
                 artifacts = _mapping(receipt.get("artifacts"))
                 for key, path in (("server", server_path), ("tui", artifact / "tui.tsx")):
                     hashes = m.sources[path.relative_to(package).as_posix()]
-                    # A directory-to-directory update does not rewrite the receipt.
-                    if same_directory and hashes.old != hashes.target:
+                    if same_directory and not refresh and hashes.old != hashes.target:
                         raise ValueError(f"OpenCode receipt entrypoint needs a migration: {path}")
-                    digest = hashes.old if legacy else hashes.target
-                    if (digest is None or artifacts.get(key + "Path") != str(path)
-                            or artifacts.get(key + "Sha256") != digest):
+                    recorded = artifacts.get(key + "Sha256")
+                    if refresh and key == "server" and c.runtime.version in {m.starting_version, m.target}:
+                        pending_refresh = recorded == hashes.old
+                        digest = hashes.old if pending_refresh or c.runtime.version == m.starting_version else hashes.target
+                    else:
+                        digest = hashes.old if legacy else hashes.target
+                    if (digest is None or artifacts.get(key + "Path") != str(path) or recorded != digest):
                         raise ValueError(f"OpenCode receipt artifact does not match the release: {path}")
+                    if refresh and c.runtime.version in {m.starting_version, m.target}:
+                        expected_hash = hashes.old if c.runtime.version == m.starting_version else hashes.target
+                        if _sha(_read(path)) != expected_hash:
+                            c.blockers.append(Issue("package-baseline-mismatch", path, "OpenCode entrypoint bytes"))
                 # A target wheel can be present while the profile still owns the old entries.
                 c.opencode_repair = legacy
             if (skills.count(expected_skills) != 1 or len(owned_plugin) != 1
@@ -885,6 +1001,8 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
             operations = receipt["operations"]
             if not isinstance(operations, list) or not all(isinstance(op, dict) for op in operations):
                 raise ValueError("invalid receipt operations")
+            if refresh:
+                _verify_opencode_receipt_targets(receipt, operations, source, profile, name)
             if contract and legacy:
                 allowed = {str(source), str(profile / "tui.json"),
                            *(str(profile / "command" / f"{name}.md") for name in ("brain-init", "brain-save", "brain-sync"))}
@@ -909,6 +1027,11 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
             for cmd in ("brain-init", "brain-save", "brain-sync"):
                 path = profile / "command" / f"{cmd}.md"
                 _track(c, path)
+                if refresh:
+                    alternate = profile / "commands" / path.name
+                    _track(c, alternate)
+                    if _lstat(alternate) is not None:
+                        c.blockers.append(Issue("opencode-command-collision", alternate))
                 raw_command = _optional(path)
                 recorded = [o.get("after") for o in operations
                             if o.get("kind") == "file" and o.get("target") == str(path)]
@@ -925,7 +1048,8 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
                 if target not in {profile / "tui.json", profile / "tui.jsonc"}:
                     raise ValueError("unsupported OpenCode TUI target")
                 if contract and (target != profile / "tui.json" or o.get("kind") != "json"
-                                 or not isinstance(o.get("path"), list) or o["path"][:1] != ["plugin"]):
+                                 or not isinstance(o.get("path"), list) or o["path"][:1] != ["plugin"]
+                                 or refresh and len(o["path"]) != 2):
                     raise ValueError("unsupported OpenCode TUI ownership")
                 _track(c, target)
                 raw_tui = _read(target)
@@ -936,8 +1060,18 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
                 if (o.get("afterValue") != expected_tui or not isinstance(plugins, list)
                         or plugins.count(expected_tui) != 1):
                     raise ValueError("owned OpenCode TUI state changed")
+                if refresh:
+                    owned_tui = next(p for p in plugins if p == expected_tui)
+                    if (_opencode_duplicate_plugin(plugins, owned_tui, artifact, "tui.tsx")
+                            or sum(isinstance(p, list) and len(p) == 2 and isinstance(p[1], dict)
+                                   and p[1].get("adapterId") == _OWNER[:-1] for p in plugins) != 1):
+                        raise ValueError("ambiguous OpenCode TUI plugin registration")
                 _mark_owned(c, target, raw_tui)
-        except (OSError, ValueError, TypeError, KeyError) as exc:
+            if refresh:
+                _mark_owned(c, source, raw)
+                _mark_owned(c, receipt_path, raw_receipt)
+                c.opencode_receipt_refresh = pending_refresh
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
             c.blockers.append(Issue("opencode-ownership-unverified", receipt_path, str(exc)))
         yield c
 
@@ -985,12 +1119,21 @@ def _classify(c: Connection, m: Manifest) -> None:
         c.disposition = "no-write"
 
 
-def _group(connections: list[Connection], unknown: tuple[Issue, ...]) -> tuple[Group, ...]:
+def _vault_key(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return path
+
+
+def _group(connections: list[Connection], unknown: tuple[Issue, ...], *, shared_vaults: bool) -> tuple[Group, ...]:
     components: list[tuple[set[Path], list[Connection]]] = []
     for c in connections:
         keys = {r.physical for r in c.resources}
         if c.runtime:
             keys.add(c.runtime.prefix)
+        if shared_vaults and c.vault is not None:
+            keys.add(_vault_key(c.vault))
         merged = [c]
         disjoint = []
         for existing, members in components:
@@ -1054,6 +1197,8 @@ def inspect_existing(manifest: Manifest, roots: ProfileRoots) -> Inventory:
                                  for name, spec in _entries(_object(source).get("mcpServers"))))
     for connection in connections:
         _classify(connection, manifest)
-    unknown.extend(Issue("unresolved-runtime-dependency", c.source) for c in connections if c.runtime is None)
+    shared_vaults = _receipt_release(manifest)
+    unknown.extend(Issue("unresolved-runtime-dependency", c.source) for c in connections
+                   if c.runtime is None and (not shared_vaults or c.vault is None))
     issues = tuple(dict.fromkeys(unknown))
-    return Inventory(_group(connections, issues), tuple(inspected), issues)
+    return Inventory(_group(connections, issues, shared_vaults=shared_vaults), tuple(inspected), issues)

@@ -151,6 +151,202 @@ def test_opencode_076_repair(tmp_path, monkeypatch, scenario):
         assert calls.count('repair') == (0 if scenario == 'directory-077' else 1)
 
 
+@pytest.mark.parametrize('scenario', ['stock', 'target-only', 'bad-hash', 'premature', 'bad-tui', 'missing-command',
+                                     'parallel-command', 'alternate-config', 'alternate-tui', 'duplicate-plugin',
+                                     'stale-config', 'stale-receipt', 'stale-interpreter', 'wrong-payload',
+                                     'unsafe-env', 'locked', 'missing-lock', 'wrong-receipt-target', 'non-json-receipt'])
+def test_opencode_081_managed_receipt_refresh(tmp_path, monkeypatch, scenario):
+    from symbiosis_brain.update import inventory, runner
+    from symbiosis_brain.update.inventory import ProfileRoots, Source
+    from tests.test_update_inventory import digest, node_path, opencode
+
+    node = node_path()
+    if node is None:
+        pytest.skip('Node is needed for JSONC inventory')
+    vault = (tmp_path / 'vault'); vault.mkdir()
+    home = (tmp_path / 'home'); home.mkdir()
+    profile = home / '.config/opencode'
+    python, package = runtime(tmp_path / 'runtime', '0.8.0')
+    config, state = opencode(profile, python, package, vault, package / 'other-skills')
+    receipt_path = state / 'receipt.json'
+    receipt = json.loads(receipt_path.read_bytes())
+    receipt['installedAt'] = '2026-01-01T00:00:00Z'
+    if scenario != 'missing-lock':
+        put(state / 'lock', b'\x00')
+    cfg = json.loads(config.read_text(encoding='utf-8').split('\n', 1)[1])
+    cfg['plugin'][0][0] = str(package / 'opencode')
+    cfg['plugin'].append('external-plugin')
+    cfg['mcp']['external'] = {'type': 'remote', 'url': 'https://example.invalid'}
+    cfg['mcp']['symbiosis-brain'].update(timeout=1234, environment={'EXTERNAL_OPTION': 'keep'})
+    if scenario == 'unsafe-env':
+        cfg['mcp']['symbiosis-brain']['environment']['PythonPath'] = 'outside'
+    if scenario == 'duplicate-plugin':
+        cfg['plugin'].append(str(package / 'opencode'))
+    put(config, ('// external settings and comment survive\n' + json.dumps(cfg)).encode())
+    receipt['operations'][0]['afterValue'] = cfg['mcp']['symbiosis-brain']
+    receipt['operations'][1] = {'kind': 'json', 'target': str(config), 'path': ['plugin'],
+                                'afterValue': [cfg['plugin'][0]]}
+    tui = profile / 'tui.json'
+    owner = 'symbiosis-brain-opencode-v1'
+    tui_tuple = [str(package / 'opencode'), {'adapterId': owner, 'enabled': True}]
+    dump(tui, {'plugin': ['external-tui', tui_tuple], 'theme': 'custom'})
+    receipt['operations'].append({'kind': 'json', 'target': str(tui), 'path': ['plugin', 1],
+                                  'ownershipId': owner + ':tui', 'afterValue': tui_tuple})
+    for name in ('brain-init', 'brain-save', 'brain-sync'):
+        body = 'synthetic command\n'
+        path = profile / 'command' / (name + '.md')
+        if scenario != 'missing-command' or name != 'brain-save':
+            put(path, body.encode())
+        receipt['operations'].append({'kind': 'file', 'target': str(path), 'after': body})
+    receipt['targetManifest'] = list(dict.fromkeys(op['target'] for op in receipt['operations']))
+    if scenario == 'wrong-receipt-target':
+        receipt['targetManifest'].append(str(tmp_path / 'outside.json'))
+    if scenario == 'non-json-receipt':
+        receipt['operations'][0]['beforeValue'] = float('nan')
+    server, tui_module = 'opencode/server.ts', 'opencode/tui.tsx'
+    payload = {server: (b'old server', b'new server'), tui_module: (b'same tui', b'same tui')}
+    for path, (old, _) in payload.items():
+        put(package / path, old)
+    receipt['artifacts'] = {'serverPath': str(package / server), 'serverSha256': digest(payload[server][0]),
+                            'tuiPath': str(package / tui_module), 'tuiSha256': digest(payload[tui_module][0])}
+    if scenario in {'bad-hash', 'premature'}:
+        receipt['artifacts']['serverSha256'] = 'f' * 64 if scenario == 'bad-hash' else digest(payload[server][1])
+    if scenario == 'bad-tui':
+        receipt['artifacts']['tuiSha256'] = 'f' * 64
+    if scenario == 'parallel-command':
+        put(profile / 'commands/brain-save.md', b'external command')
+    if scenario == 'alternate-config':
+        dump(profile / 'opencode.json', {})
+    if scenario == 'alternate-tui':
+        dump(profile / 'tui.jsonc', {})
+    dump(receipt_path, receipt)
+    base = manifest(tmp_path)
+    m = replace(base, starting_version='0.8.0', target='0.8.1',
+                sources=base.sources | {p: Source(digest(old), digest(new)) for p, (old, new) in payload.items()},
+                adapter_files=base.adapter_files | {'opencode': (SKILL, *payload)})
+    monkeypatch.setattr(inventory, 'bundled_manifest', lambda: m)
+    roots = ProfileRoots(home=home, opencode=(config,), node=node)
+    calls = []
+
+    def install():
+        fake_install(package, start='0.8.0', target='0.8.1')
+        put(package / server, b'unexpected server' if scenario == 'wrong-payload' else payload[server][1])
+
+    def manager(command, *_):
+        assert command[-1] == 'symbiosis-brain==0.8.1'
+        calls.append(command)
+        install()
+        if scenario == 'stale-config':
+            put(config, config.read_bytes() + b'\n// Concurrent change\n')
+        if scenario == 'stale-receipt':
+            put(receipt_path, receipt_path.read_bytes() + b'\n')
+        if scenario == 'stale-interpreter':
+            put(python, b'changed interpreter')
+        return 0
+
+    if scenario == 'target-only':
+        install()
+    before = snapshot(profile)
+    before_runtime = snapshot(python.parent.parent)
+    apply = lambda: runner.update_existing(m, roots, manager=manager, locked=lambda *_: ()).groups[0]
+    if scenario == 'locked':
+        with runner._lease(state, name='lock'):
+            result = apply()
+    else:
+        result = apply()
+    after = snapshot(profile)
+    if scenario not in {'stock', 'target-only'}:
+        assert result.state == 'needs_action', result.detail
+        assert not any(client.restart_required for client in result.clients)
+        journals = list((home / '.symbiosis-brain-update').glob('*.json'))
+        if scenario in {'stale-config', 'stale-receipt', 'stale-interpreter', 'wrong-payload'}:
+            assert len(calls) == 1 and result.recovery and len(journals) == 1
+            assert json.loads(receipt_path.read_bytes()) == receipt
+            changed = {'stale-config': {'opencode.jsonc'}, 'stale-receipt': {'.symbiosis-brain-install/receipt.json'}}
+            assert {p for p in before if before[p] != after[p]} == changed.get(scenario, set())
+        else:
+            assert not calls and not journals
+            assert after == before and snapshot(python.parent.parent) == before_runtime
+        return
+    assert result.state == 'installed', result.detail
+    assert result.clients[0].restart_required
+    expected = receipt | {'artifacts': receipt['artifacts'] | {'serverSha256': digest(payload[server][1])}}
+    assert json.loads(receipt_path.read_bytes()) == expected
+    assert {p for p in before if before[p] != after[p]} == {'.symbiosis-brain-install/receipt.json'}
+    assert set(before) == set(after)
+    assert apply().state == 'no_change'
+    assert snapshot(profile) == after
+    assert len(calls) == (1 if scenario == 'stock' else 0)
+
+
+@pytest.mark.parametrize('scenario', ['flat', 'nested', 'nested-disabled', 'nested-conflict', 'old-peer',
+                                     'unverified-peer', 'manager-failure', 'compatible-peers', 'same-runtime'])
+def test_081_vault_peer_preflight(tmp_path, scenario):
+    from symbiosis_brain.update import runner
+    from symbiosis_brain.update.inventory import ProfileRoots
+
+    home = tmp_path / 'home'; home.mkdir()
+    vault = tmp_path / 'shared-vault'; vault.mkdir()
+    other = tmp_path / 'independent-vault'; other.mkdir()
+    runtime_a, pkg_a = runtime(tmp_path / 'a', '0.8.0')
+    runtime_b, pkg_b = runtime(tmp_path / 'b', '0.7.10' if scenario == 'old-peer' else '0.8.0')
+    runtime_c, pkg_c = runtime(tmp_path / 'c', '0.8.0')
+    config = dump(tmp_path / 'first.json', {'mcpServers': {'symbiosis-brain': binding(runtime_a, vault)}})
+    independent = dump(tmp_path / 'independent.json', {'mcpServers': {'symbiosis-brain': binding(runtime_c, other)}})
+    peer_mcp, peer_oc = (), ()
+    if scenario.startswith(('flat', 'nested')):
+        spec = {'type': 'local', 'command': [str(runtime_b), '-c',
+                'from symbiosis_brain.install_cli import main; main()', 'serve', '--vault', str(vault)]}
+        if scenario == 'flat':
+            spec['enabled'] = True
+        else:
+            spec.update(disabled=scenario != 'nested', timeout={'startup': 900}, pool=True, codemode=False)
+            if scenario == 'nested-conflict':
+                spec['enabled'] = True
+        mcp = {'symbiosis-brain': spec}
+        peer = dump(home / '.config/opencode/opencode.json', {'mcp': mcp if scenario == 'flat' else {'servers': mcp}})
+        peer_oc = (peer,)
+        original = snapshot(peer.parent)
+    else:
+        spec = binding(runtime_a if scenario == 'same-runtime' else runtime_b, vault)
+        if scenario == 'unverified-peer':
+            spec['command'] = 'symbiosis-brain'
+        peer_mcp = (dump(tmp_path / 'peer.json', {'mcpServers': {'symbiosis-brain': spec}}),)
+    roots = ProfileRoots(home=home, mcp_configs=(config, *peer_mcp, independent), opencode=peer_oc)
+    m = replace(manifest(tmp_path), starting_version='0.8.0', target='0.8.1')
+    calls = []
+
+    def manager(command, *_):
+        pkg = {str(r): p for r, p in ((runtime_a, pkg_a), (runtime_b, pkg_b), (runtime_c, pkg_c))}[command[0]]
+        calls.append(pkg)
+        return fake_install(pkg, start='0.8.0', target='0.8.1',
+                            exit_code=7 if scenario == 'manager-failure' and pkg != pkg_c
+                            and sum(p != pkg_c for p in calls) == 2 else 0)
+
+    report = runner.update_existing(m, roots, manager=manager, locked=lambda *_: ())
+    independent_result = next(g for g in report.groups if any(c.binding == independent for c in g.clients))
+    shared = [g for g in report.groups if g is not independent_result]
+    assert independent_result.state == 'installed'
+    if scenario in {'compatible-peers', 'same-runtime', 'manager-failure'}:
+        assert len(shared) == 1 and len(shared[0].clients) == 2
+        assert sorted(calls) == sorted([pkg_a, pkg_c] if scenario == 'same-runtime' else [pkg_a, pkg_b, pkg_c])
+        if scenario == 'manager-failure':
+            assert shared[0].state == 'needs_action' and shared[0].recovery
+            assert not any(c.restart_required for c in shared[0].clients)
+            calls.clear()
+            again = runner.update_existing(m, roots, manager=manager, locked=lambda *_: ())
+            assert {g.state for g in again.groups} == {'needs_action', 'no_change'}
+            assert not calls
+        else:
+            assert shared[0].state == 'installed' and all(c.restart_required for c in shared[0].clients)
+    else:
+        assert calls == [pkg_c]
+        assert len(shared) == 1 and shared[0].state == 'needs_action' and len(shared[0].clients) == 2
+    if peer_oc:
+        assert any('unmanaged' in d.lower() for d in shared[0].detail)
+        assert snapshot(peer.parent) == original
+
+
 def first_hop(tmp_path, *, claude=False):
     from symbiosis_brain.update.inventory import ProfileRoots
 

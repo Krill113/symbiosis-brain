@@ -8,14 +8,14 @@ import stat
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from .adapters import Change, plan_changes, render_change, verify_components
 from .inventory import (Connection, Group, Manifest, ProfileRoots, Runtime, _abs, _first_link,
-                        _json, _optional, _read, _sha, inspect_existing)
+                        _json, _optional, _read, _receipt_release, _sha, _vault_key, inspect_existing)
 
 _OFFICIAL_INDEX = "https://pypi.org/simple"
 
@@ -56,9 +56,10 @@ class UpdateReport:
         return int(not self.groups or any(g.state == "needs_action" for g in self.groups))
 
 
-def _status(group: Group, state: str, step: str, *, detail=(), approvals=(), recovery="", restart=False) -> GroupResult:
+def _status(group: Group, state: str, step: str, *, detail=(), approvals=(), recovery="", restart=False,
+            restart_all=False) -> GroupResult:
     clients = tuple(ClientResult(c.adapter, c.profile, c.source, c.runtime.version if c.runtime else None,
-                                 restart and c.disposition != "no-write") for c in group.connections)
+                                 restart and (restart_all or c.disposition != "no-write")) for c in group.connections)
     if state in {"installed", "no_change"} and any(c.hook_runtime_only for c in group.connections):
         detail = (*detail, "Claude Code hook runtime verified on disk; bare MCP runtime not confirmed. Check it after restarting Claude Code.")
     return GroupResult(state, step, clients, tuple(detail), tuple(approvals), recovery)
@@ -88,12 +89,12 @@ def _atomic(path: Path, raw: bytes, before: bytes | None) -> None:
 
 
 @contextmanager
-def _lease(state: Path, *, name: str = "apply.lock"):
+def _lease(state: Path, *, name: str = "apply.lock", existing: bool = False):
     path = state / name
-    if _first_link(path) is not None:
-        raise ValueError("unsafe update lock")
-    with path.open("a+b") as f:
-        if f.seek(0, os.SEEK_END) == 0:
+    if _first_link(path) is not None or (existing and not path.is_file()):
+        raise ValueError(f"unsafe lock: {path}")
+    with path.open("r+b" if existing else "a+b") as f:
+        if not existing and f.seek(0, os.SEEK_END) == 0:
             f.write(b"0")
             f.flush()
         f.seek(0)
@@ -133,7 +134,7 @@ def _journal(state: Path, runtime: Runtime) -> Path:
 
 def _identity(c: Connection):
     r = c.runtime
-    return (c.adapter, c.profile, c.source, c.name, c.argv, c.executable, c.vault, c.project_roots,
+    return (c.adapter, c.profile, c.source, c.name, c.argv, c.executable, c.vault, c.project_roots, c.opencode_python,
             None if r is None else (r.prefix, r.python, r.base_python, r.python_version, r.package, r.layout))
 
 
@@ -141,7 +142,7 @@ def _same_group(inventory, original: Group) -> Group:
     ids = {_identity(c) for c in original.connections}
     matches = [g for g in inventory.groups if ids & {_identity(c) for c in g.connections}]
     if len(matches) != 1 or ids != {_identity(c) for c in matches[0].connections}:
-        raise ValueError("a runtime, binding or shared dependency changed")
+        raise ValueError("a runtime, interpreter, binding or shared dependency changed")
     return matches[0]
 
 
@@ -209,9 +210,14 @@ def _verify_cli(c: Connection, roots: ProfileRoots, state: Path) -> None:
 
 
 def _opencode_preimages(c: Connection) -> dict[Path, bytes | None]:
-    paths = {r.path for r in c.resources if r.path.is_relative_to(c.profile)}
+    paths = {r.path for r in c.resources if r.path.is_relative_to(c.profile)
+             and (c.runtime is None or not r.path.is_relative_to(c.runtime.package))}
     paths.update(c.profile / name for name in ("opencode.json", "opencode.jsonc"))
     before = {path: _optional(path) for path in paths}
+    if c.opencode_python and any(r.state == "owned" and r.path in before
+                                 and (before[r.path] is None or _sha(before[r.path]) != r.observed_sha256)
+                                 for r in c.resources):
+        raise ValueError(f"OpenCode owned files changed during inspection: {c.source}")
     alternate = c.profile / "tui.jsonc"
     if before.get(alternate) is not None:
         raise ValueError(f"OpenCode repair needs review of alternate TUI config: {alternate}")
@@ -284,12 +290,14 @@ def update_existing(manifest: Manifest, roots: ProfileRoots, approvals: tuple[st
 def _matching_journals(group: Group, pending: tuple[Path, ...]) -> tuple[Path, ...]:
     sources = {c.source for c in group.connections}
     prefixes = {r.prefix for r in group.runtimes}
+    vaults = {_vault_key(c.vault) for c in group.connections if c.vault is not None}
     matched = []
     for path in pending:
         try:
             record = _json(_read(path))
             recorded_sources = {_abs(p) for p in record.get("bindings", [])}
-            if (_abs(record["prefix"]) in prefixes or recorded_sources & sources
+            recorded_vaults = {_abs(p) for p in record.get("vaults", [])}
+            if (_abs(record["prefix"]) in prefixes or recorded_sources & sources or recorded_vaults & vaults
                     or not recorded_sources and any(c.runtime is None for c in group.connections)):
                 matched.append(path)
         except (OSError, ValueError, TypeError, KeyError):
@@ -342,7 +350,7 @@ def _preflight_group(group, m, roots, state, approvals, uv, locked):
         unhandled.append(str(exc))
     repairs = {}
     for c in group.connections:
-        if c.opencode_repair and c.disposition != "no-write":
+        if (c.opencode_repair or c.opencode_receipt_refresh) and c.disposition != "no-write":
             try:
                 repairs[c.source] = _opencode_preimages(c)
             except (OSError, ValueError, RuntimeError) as exc:
@@ -382,6 +390,17 @@ def _lock_details(group, candidates, changes, repairs, locked):
 
 
 def _apply_group(group, m, roots, state, manager, locked, changes, repairs, commands) -> GroupResult:
+    profiles = {c.profile for c in group.connections if c.opencode_receipt_refresh and c.source in repairs}
+    with ExitStack() as locks:
+        for profile in sorted(profiles):
+            try:
+                locks.enter_context(_lease(profile / ".symbiosis-brain-install", name="lock", existing=True))
+            except OSError as exc:
+                raise ValueError(f"cannot acquire OpenCode installer lock: {profile}") from exc
+        return _apply_locked_group(group, m, roots, state, manager, locked, changes, repairs, commands)
+
+
+def _apply_locked_group(group, m, roots, state, manager, locked, changes, repairs, commands) -> GroupResult:
     candidates = tuple(commands)
     env = _manager_env(roots, state)
     for r, command in commands.items():
@@ -403,9 +422,20 @@ def _apply_group(group, m, roots, state, manager, locked, changes, repairs, comm
     # Another process can acquire a lock while earlier groups are updating.
     if blocked := _lock_details(now, candidates, changes, repairs, locked):
         return _status(now, "needs_action", "close-before-rerun", detail=blocked)
+    receipt_updates = {}
+    for c in now.connections:
+        if c.source in repairs and c.opencode_receipt_refresh:
+            path = c.profile / ".symbiosis-brain-install/receipt.json"
+            before = repairs[c.source][path]
+            assert before is not None
+            receipt = _json(before)
+            receipt["artifacts"]["serverSha256"] = m.sources["opencode/server.ts"].target
+            updated = (json.dumps(receipt, indent=2, allow_nan=False) + "\n").encode("utf-8")
+            receipt_updates[c.source] = (path, before, updated)
     # Persist preimages only for planned writes, never for unmodified registries.
     preimages = {str(ch.path): str(_backup(state, ch.path, ch.before)) if ch.before is not None else None
                  for ch in changes}
+    preimages.update({str(path): str(_backup(state, path, before)) for path, before, _ in receipt_updates.values()})
     journals = {}
     step = "package"
     try:
@@ -413,7 +443,8 @@ def _apply_group(group, m, roots, state, manager, locked, changes, repairs, comm
             journal = _journal(state, r)
             entry = json.dumps({"prefix": str(r.prefix), "from": r.version, "target": m.target,
                                 "phase": "pending", "bindings": sorted({str(c.source) for c in group.connections}),
-                                "preimages": preimages}).encode("utf-8")
+                                "vaults": sorted({str(_vault_key(c.vault)) for c in group.connections if c.vault})
+                                if _receipt_release(m) else [], "preimages": preimages}).encode("utf-8")
             _atomic(journal, entry, None)
             journals[journal] = entry
         for r, command in commands.items():
@@ -439,18 +470,31 @@ def _apply_group(group, m, roots, state, manager, locked, changes, repairs, comm
             if _optional(ch.path) != ch.before:
                 raise ValueError(f"component changed during package installation: {ch.path}")
         for c in after_packages.connections:
+            if c.source in repairs and (not (c.opencode_repair or c.opencode_receipt_refresh)
+                    or c.runtime is None or c.runtime.version != m.target or _opencode_preimages(c) != repairs[c.source]):
+                raise ValueError(f"OpenCode profile changed during package installation: {c.source}")
+        refreshed = {}
+        for c in after_packages.connections:
             if c.source not in repairs:
                 continue
-            if (not c.opencode_repair or c.runtime is None or c.runtime.version != m.target
-                    or _opencode_preimages(c) != repairs[c.source]):
-                raise ValueError(f"OpenCode profile changed during package installation: {c.source}")
-            _repair_opencode(c, roots, state)
+            before = repairs[c.source]
+            if c.opencode_receipt_refresh:
+                if _opencode_preimages(c) != before:
+                    raise ValueError(f"OpenCode profile changed before receipt refresh: {c.source}")
+                path, raw, updated = receipt_updates[c.source]
+                _atomic(path, updated, raw)
+                refreshed[c.source] = before | {path: updated}
+            else:
+                _repair_opencode(c, roots, state)
         rendered = [render_change(ch, m, roots) for ch in changes]
         for ch, data in zip(changes, rendered, strict=True):
             if data != ch.before:
                 _atomic(ch.path, data, ch.before)
         step = "verify"
         final = _same_group(inspect_existing(m, roots), group)
+        for c in final.connections:
+            if c.source in refreshed and _opencode_preimages(c) != refreshed[c.source]:
+                raise ValueError(f"OpenCode profile changed during receipt refresh: {c.source}")
         verified = verify_existing(final, m, roots)
         if verified.state == "needs_action":
             return _status(final, "needs_action", step, detail=verified.detail,
@@ -460,7 +504,12 @@ def _apply_group(group, m, roots, state, manager, locked, changes, repairs, comm
                 raise ValueError("transaction journal changed during verification")
             path.unlink()
         modified = bool(candidates or repairs) or any(data != ch.before for ch, data in zip(changes, rendered, strict=True))
-        return _status(final, "installed" if modified else "no_change", "verified", restart=modified)
+        detail = ()
+        if candidates and _receipt_release(m):
+            detail = ("Restart all clients using the updated vault index. Do not start an old standalone Brain binary "
+                      "against this vault; that downgrade is unsupported.",)
+        return _status(final, "installed" if modified else "no_change", "verified", detail=detail,
+                       restart=modified, restart_all=_receipt_release(m))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         return _status(group, "needs_action", step, detail=(str(exc),),
                        recovery="Retained journal and backups; rollback was not performed; retry is not automated.")

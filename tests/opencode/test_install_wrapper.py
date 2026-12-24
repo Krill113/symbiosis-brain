@@ -78,8 +78,11 @@ def test_mac_setup_offers_manual_mcp_and_skills_without_touching_config(tmp_path
     resolve = type(python).resolve
     monkeypatch.setattr(type(python), "resolve", lambda p, *a, **kw:
                         tmp_path / "base-python" if p == python else resolve(p, *a, **kw))
-    monkeypatch.setattr(install.sys, "executable", str(python))
-    monkeypatch.setattr(install.sys, "platform", "darwin")
+    # Keep the real platform for pathlib's lazy imports on non-Mac hosts.
+    from types import SimpleNamespace
+    monkeypatch.setattr(install, "sys", SimpleNamespace(
+        executable=str(python), platform="darwin", stderr=install.sys.stderr,
+    ))
     monkeypatch.setattr(install, "_resources", lambda: (artifact, skills))
     args = argparse.Namespace(vault=str(vault), config_dir=str(config), node="missing-node", repair=False)
     assert install.cmd_setup(args) == 2
@@ -87,14 +90,28 @@ def test_mac_setup_offers_manual_mcp_and_skills_without_touching_config(tmp_path
     assert not config.exists()
     assert "manual" in output.err and "brain_status" in output.err
     fragment = json.loads(output.out)
-    server = fragment["mcp"]["symbiosis-brain"]
-    assert server["type"] == "local" and server["enabled"] is True
+    server = fragment["mcp"]["servers"]["symbiosis-brain"]
+    assert server["type"] == "local" and server["disabled"] is False
     assert server["command"][0] == str(python)
     assert server["command"][-3:] == ["serve", "--vault", str(vault.resolve())]
-    assert fragment["skills"] == {"paths": [str(skills.resolve())]}
+    assert fragment["skills"] == [str(skills.resolve())]
+    plugin, = fragment["plugins"]
+    assert plugin["package"] == artifact.resolve().as_uri()
+    assert plugin["options"]["python"] == str(python)
+    assert plugin["options"]["vault"] == str(vault.resolve())
+    assert "OpenCode 2" in output.err and "optional" in output.err
+    config.mkdir()
+    profile = config / "opencode.jsonc"
+    original = b'// user preferences\n{"skills":["existing"]}\n'
+    profile.write_bytes(original)
+    assert install.cmd_setup(args) == 2
+    assert json.loads(capsys.readouterr().out) == fragment
+    assert profile.read_bytes() == original
+    profile_before = sorted(config.iterdir())
     args.repair = True
     assert install.cmd_setup(args) == 2
-    assert not capsys.readouterr().out and not config.exists()
+    assert not capsys.readouterr().out and sorted(config.iterdir()) == profile_before
+    assert profile.read_bytes() == original
 
 
 def test_old_node_is_rejected_without_launching_artifact(tmp_path, monkeypatch, capsys):

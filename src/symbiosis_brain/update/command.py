@@ -45,13 +45,20 @@ def _download(url: str, size: int) -> bytes:
     return bytes(data)
 
 
-def _runtime():
-    from .release_status import current_runtime
-
+def is_editable_install() -> bool:
     installed = distribution("symbiosis-brain")
     origin = next((f for f in installed.files or () if f.name == "direct_url.json"
                    and f.parent.name.endswith(".dist-info")), None)
-    if origin and json.loads(origin.locate().read_text(encoding="utf-8")).get("dir_info", {}).get("editable"):
+    if origin is None:
+        return False
+    data = json.loads(origin.locate().read_text(encoding="utf-8"))
+    return bool(data.get("dir_info", {}).get("editable"))
+
+
+def _runtime():
+    from .release_status import current_runtime
+
+    if is_editable_install():
         raise ValueError("editable installation was left unchanged")
     return current_runtime(server=False)
 

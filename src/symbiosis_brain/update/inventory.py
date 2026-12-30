@@ -174,16 +174,18 @@ def load_manifest(path: Path) -> Manifest:
 
 
 def bundled_manifest() -> Manifest:
-    return _parse_manifest(files("symbiosis_brain").joinpath("data", "update-v0.8.1.json").read_bytes())
+    return _parse_manifest(files("symbiosis_brain").joinpath("data", "update-v0.8.2.json").read_bytes())
 
 
 
 def _receipt_release(m: Manifest) -> bool:
-    return (m.starting_version, m.target) == ("0.8.0", "0.8.1")
+    return (m.starting_version, m.target) in {("0.8.0", "0.8.1"), ("0.8.1", "0.8.2")}
 
 
 def _verify_receipt_release(m: Manifest) -> None:
     official = bundled_manifest()
+    if m.target == "0.8.1" and official.target != m.target:
+        official = _parse_manifest(files("symbiosis_brain").joinpath("data", "update-v0.8.1.json").read_bytes())
 
     def payload(manifest):
         return {p: manifest.sources[p] for p in manifest.adapter_files["opencode"] if p.startswith("opencode/")}
@@ -191,8 +193,8 @@ def _verify_receipt_release(m: Manifest) -> None:
     sources = payload(m)
     server, tui = (sources.get(p) for p in ("opencode/server.ts", "opencode/tui.tsx"))
     if (sources != payload(official) or server is None or tui is None or not server.old or not tui.old
-            or server.old == server.target or tui.old != tui.target):
-        raise ValueError("OpenCode receipt refresh requires the verified 0.8.0 → 0.8.1 payload")
+            or (server.old != server.target) != (m.target == "0.8.1") or tui.old != tui.target):
+        raise ValueError("OpenCode receipt requires the verified release payload")
 
 
 def _parse_manifest(raw: bytes) -> Manifest:
@@ -939,8 +941,8 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
             package = c.runtime.package
             expected_skills = str(package / "skills")
             migration = (m.starting_version, m.target) == ("0.7.5", "0.7.6")
-            same_directory = m.starting_version in {"0.7.6", "0.7.7"} or (m.starting_version, m.target) in {
-                ("0.7.8", "0.7.9"), ("0.7.9", "0.7.10"), ("0.7.10", "0.8.0"), ("0.8.0", "0.8.1"),
+            same_directory = refresh or m.starting_version in {"0.7.6", "0.7.7"} or (m.starting_version, m.target) in {
+                ("0.7.8", "0.7.9"), ("0.7.9", "0.7.10"), ("0.7.10", "0.8.0"),
             }
             contract = migration or same_directory
             artifact = package / "opencode"
@@ -980,7 +982,7 @@ def _opencode(m: Manifest, roots: ProfileRoots, profile: Path, source: Path):
                         raise ValueError(f"OpenCode receipt entrypoint needs a migration: {path}")
                     recorded = artifacts.get(key + "Sha256")
                     if refresh and key == "server" and c.runtime.version in {m.starting_version, m.target}:
-                        pending_refresh = recorded == hashes.old
+                        pending_refresh = hashes.old != hashes.target and recorded == hashes.old
                         digest = hashes.old if pending_refresh or c.runtime.version == m.starting_version else hashes.target
                     else:
                         digest = hashes.old if legacy else hashes.target

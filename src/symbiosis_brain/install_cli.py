@@ -1109,6 +1109,13 @@ def cmd_init_vault(args) -> int:
 
 def cmd_resources(args) -> int:
     """Print a packaged resource path without changing a client profile."""
+    if args.hermes:
+        plugin = Path(__file__).resolve().parent / "adapters" / "hermes" / "plugin"
+        if not all((plugin / name).is_file() for name in ("plugin.yaml", "__init__.py")):
+            print("Packaged Hermes plugin is missing; reinstall the package.", file=sys.stderr)
+            return 1
+        print(plugin)
+        return 0
     if args.routing:
         routing = Path(__file__).resolve().parent / "data" / "tool-routing.json"
         if not routing.is_file():
@@ -1126,20 +1133,31 @@ def cmd_resources(args) -> int:
 
 def cmd_update_status(args) -> int:
     from dataclasses import asdict
+    from importlib.metadata import PackageNotFoundError
 
-    from symbiosis_brain.update import release_status
+    from symbiosis_brain.update import command, release_status
 
     if args.refresh:
         worker = release_status.start_refresh(force=True)
         if worker is not None:
             worker.join(timeout=8)
     status = release_status.read_release_status(release_status.current_runtime(server=False))
+    try:
+        editable = command.is_editable_install()
+    except (PackageNotFoundError, OSError, ValueError, AttributeError):
+        # Unreadable install metadata must not hide the cached release status.
+        editable = False
     if args.json:
-        print(json.dumps(asdict(status)))
+        result = asdict(status)
+        if editable:
+            result["update_path"] = "source-checkout"
+        print(json.dumps(result))
     else:
         print(f"Brain {status.installed_version}: {status.state}")
         if status.available_version:
             print(f"Latest eligible cached release: {status.available_version}")
+        if editable:
+            print("Editable installation: update from the source checkout, not with 'symbiosis-brain update'.")
         if status.guide_url:
             print(f"Update guide: {status.guide_url}")
     return 0
@@ -1168,6 +1186,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_resources = sub.add_parser("resources", help="Locate packaged resources")
     resource = p_resources.add_mutually_exclusive_group(required=True)
+    resource.add_argument("--hermes", action="store_true",
+                          help="Print the manual Hermes plugin directory")
     resource.add_argument("--skills", action="store_true",
                           help="Print the canonical skills directory")
     resource.add_argument("--routing", action="store_true",

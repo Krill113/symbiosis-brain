@@ -9,6 +9,10 @@ def main():
         from symbiosis_brain.update.command import main as update_main
 
         return update_main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "hermes-recall":
+        from symbiosis_brain.adapters.hermes.recall import main as hermes_recall
+
+        return hermes_recall(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "codex-hook":
         from importlib import import_module
 

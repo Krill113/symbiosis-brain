@@ -1,0 +1,5 @@
+name: sb
+version: '0.8.2'
+description: Personal Symbiosis Brain skills and automatic text hints
+hooks:
+  - pre_llm_call

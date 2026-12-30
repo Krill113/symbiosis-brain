@@ -60,6 +60,59 @@ def test_exact_hit_survives_interleaved_search_and_repeat(journal):
     assert journal.execute('SELECT count(*) FROM retrieval_feedback').fetchone()[0] == 1
 
 
+def test_delayed_feedback_from_another_process_and_rotation(journal, monkeypatch):
+    import subprocess
+    import sys
+
+    monkeypatch.setenv(retrieval_log.ENV_SWITCH, 'on')
+
+    ref = refs(call('brain_search', query='orchard', mode='gist'))[1]
+    event = journal.execute('SELECT max(id) FROM retrieval_event').fetchone()[0]
+    call('brain_search', query='orchard')
+    # The receiving process has never seen this hit in memory.
+    subprocess.run([sys.executable, '-I', '-c',
+                    'from pathlib import Path; import sys; from symbiosis_brain import feedback; '
+                    'feedback.record(Path(sys.argv[1]), sys.argv[2])',
+                    str(server._storage.db_path), 'used:'+ref], check=True)
+    row = journal.execute('SELECT event_id, rank, outcome FROM retrieval_feedback').fetchone()
+    assert tuple(row) == (event, 1, 'used')
+    assert 'Feedback: recorded' in call('brain_status', feedback='stale:'+ref)
+    assert journal.execute('SELECT outcome FROM retrieval_feedback').fetchone()[0] == 'stale'
+    journal.execute("UPDATE retrieval_event SET ts='2000-01-01' WHERE id=?", (event,))
+    journal.commit()
+    assert retrieval_log.rotate(server._storage.db_path) == 1
+    assert 'Feedback: not recorded' in call('brain_status', feedback='used:'+ref)
+    assert not journal.execute('SELECT 1 FROM retrieval_feedback').fetchone()
+    assert not journal.execute('SELECT 1 FROM retrieval_ref WHERE event_id=?', (event,)).fetchone()
+
+
+def test_only_explicit_status_feedback_gets_a_receipt(journal):
+    assert 'Feedback:' not in call('brain_status')
+    assert 'Feedback: not recorded' in call('brain_status', feedback='used:bad')
+    ref = refs(call('brain_search', query='apple'))[0]
+    journal.execute('CREATE TABLE retrieval_feedback(unrelated INTEGER)')
+    assert 'Feedback: not recorded' in call('brain_status', feedback='used:'+ref)
+
+
+def test_invalid_reference_cannot_break_the_carrying_operation(journal):
+    call('brain_search', query='apple')
+    assert 'Feedback: not recorded' in call('brain_status', feedback='used:'+'\ud800'*10)
+
+
+def test_reference_collision_never_retargets_or_publishes_a_partial_batch(journal, monkeypatch):
+    from symbiosis_brain import feedback
+
+    first = refs(call('brain_search', query='apple'))[0]
+    other = '0'*10 if first != '0'*10 else '1'*10
+    tokens = iter([other, first])
+    monkeypatch.setattr(feedback.secrets, 'token_hex', lambda _: next(tokens))
+    result = call('brain_search', query='orchard', mode='gist')
+    assert 'apple gist' in result and 'pear gist' in result and not refs(result)
+    assert journal.execute('SELECT count(*) FROM retrieval_ref').fetchone()[0] == 1
+    assert 'Feedback: recorded' in call('brain_status', feedback='used:'+first)
+    assert journal.execute('SELECT event_id FROM retrieval_feedback').fetchone()[0] == 1
+
+
 def test_optional_and_never_implicit(journal, monkeypatch):
     tools = {t.name for t in asyncio.run(server.list_tools()) if 'feedback' in t.inputSchema['properties']}
     assert {'brain_search','brain_read','brain_write','brain_append','brain_patch','brain_status'} <= tools

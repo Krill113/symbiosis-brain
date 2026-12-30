@@ -620,9 +620,9 @@ def test_verify_opencode_release_transition(tmp_path, case):
     from symbiosis_brain.update.runner import verify_existing
 
     m = bundled_manifest()
-    assert (m.starting_version, m.target) == ('0.8.0', '0.8.1')
-    changed = {key for key in m.adapter_files['opencode'] if m.sources[key].old != m.sources[key].target}
-    assert 'opencode/server.ts' in changed
+    assert (m.starting_version, m.target) == ('0.8.1', '0.8.2')
+    assert all(m.sources[key].old == m.sources[key].target
+               for key in m.adapter_files['opencode'] if key.startswith('opencode/'))
     paths = [tmp_path / 'command' / f'{name}.md' for name in ('brain-init', 'brain-save', 'brain-sync')]
     if case != 'unowned':
         paths.append(tmp_path / 'tui.json')
@@ -647,7 +647,7 @@ def test_verify_opencode_release_transition(tmp_path, case):
         # A future release that changes the plugin needs an explicit upgrade path.
         key = 'opencode/install/cli.mjs'
         changed_plugin = replace(m.sources[key], target='0' * 64)
-        m = replace(m, target='0.8.2', sources=m.sources | {key: changed_plugin})
+        m = replace(m, target='0.8.3', sources=m.sources | {key: changed_plugin})
     if case in {'entrypoint', 'missing-hash'}:
         key = 'opencode/server.ts' if case == 'entrypoint' else 'opencode/tui.tsx'
         changed = replace(m.sources[key], old=None if case == 'missing-hash' else '0' * 64)
@@ -656,16 +656,28 @@ def test_verify_opencode_release_transition(tmp_path, case):
         verify_opencode(c, m, allow_repair=True)
 
 
+@pytest.mark.parametrize('version', ['0.8.1', '0.8.2'])
+def test_receipt_checks_the_matching_official_transition(version):
+    from dataclasses import replace
+    from symbiosis_brain.update import inventory
+
+    m = inventory.load_manifest(Path(inventory.__file__).parents[1] / 'data' / f'update-v{version}.json')
+    inventory._verify_receipt_release(m)
+    key = 'opencode/server.ts'
+    tampered = replace(m.sources[key], target='1' * 64)
+    with pytest.raises(ValueError):
+        inventory._verify_receipt_release(replace(m, sources=m.sources | {key: tampered}))
+
+
 def test_helper_manifest_contract(tmp_path, packaged_helper):
     with zipfile.ZipFile(packaged_helper) as z:
         assert any(p.endswith('/jsonc-parser/LICENSE.md') for p in z.namelist())
-        m = json.loads(z.read('symbiosis_brain/data/update-v0.8.1.json'))
-    assert (m['starting_version'], m['target']) == ('0.8.0', '0.8.1')
-    assert m['old_wheel_sha256'] == 'a7bdbe596d8584aeb5d2c3dda23e6b90f1bbc2e3d1f32f6c400645aae7c5467d'
+        m = json.loads(z.read('symbiosis_brain/data/update-v0.8.2.json'))
+    assert (m['starting_version'], m['target']) == ('0.8.1', '0.8.2')
+    assert m['old_wheel_sha256'] == '6904cb15c113d7c11cf85fa88bb5a587ce845e046f152be0e6226f9a37fe6a61'
     assert m['sources']['skills/brain-autolearn/references/action-rule-recipe.md']['old']
-    # The changed server requires an explicit receipt migration before managed upgrades.
-    assert m['sources']['opencode/server.ts']['old'] != m['sources']['opencode/server.ts']['target']
-    assert m['sources']['opencode/tui.tsx']['old'] == m['sources']['opencode/tui.tsx']['target']
+    for key in ('opencode/server.ts', 'opencode/tui.tsx'):
+        assert m['sources'][key]['old'] == m['sources'][key]['target']
     root = tmp_path / 'empty-home'
     root.mkdir()
     before = snapshot(tmp_path)

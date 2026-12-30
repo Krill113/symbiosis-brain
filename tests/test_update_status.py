@@ -315,6 +315,44 @@ def test_explicit_refresh_bypasses_daily_cache_without_claiming_notice(release, 
     assert rs.take_notice(runtime, channel='agent')
 
 
+@pytest.mark.parametrize(('origin', 'editable'), [
+    ('{"dir_info":{"editable":true}}', True),
+    ('{"dir_info":{"editable":false}}', False),
+    (None, False),
+    ('invalid', False),
+])
+def test_update_status_editable_hint(release, tmp_path, monkeypatch, capsys, origin, editable):
+    from importlib.metadata import PathDistribution
+
+    from symbiosis_brain import install_cli
+    from symbiosis_brain.update import command
+
+    rs, _ = release
+    serve_release(rs, monkeypatch)
+    rs.refresh_release_cache()
+    metadata = tmp_path / 'symbiosis_brain-0.7.5.dist-info'
+    metadata.mkdir()
+    if origin is not None:
+        (metadata / 'direct_url.json').write_text(origin, encoding='utf-8')
+        (metadata / 'RECORD').write_text(f'{metadata.name}/direct_url.json,,\n', encoding='utf-8')
+    monkeypatch.setattr(command, 'distribution', lambda _: PathDistribution(metadata))
+
+    parser = install_cli.build_parser()
+    args = parser.parse_args(['update-status', '--json'])
+    assert args.func(args) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status['state'] == 'available'
+    args = parser.parse_args(['update-status'])
+    assert args.func(args) == 0
+    text = capsys.readouterr().out
+    if editable:
+        assert status['update_path'] == 'source-checkout'
+        assert 'source checkout' in text
+    else:
+        assert 'update_path' not in status
+        assert 'source checkout' not in text
+
+
 @pytest.mark.asyncio
 async def test_bootstrap_kicks_due_check_without_waiting(release, monkeypatch, tmp_path, status_index):
     from symbiosis_brain import server

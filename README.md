@@ -1,27 +1,25 @@
 # Symbiosis Brain
 
-**What if your AI assistant got better at working with you every day?**
+**A new conversation shouldn’t feel like starting over.**
 
-A new conversation shouldn’t feel like starting over.
+Symbiosis Brain helps your AI agent become a personal assistant who sees the bigger picture. It remembers not just what you decided, but why — and can spot how a decision in one project affects another.
 
-Symbiosis Brain gives your AI agent a lasting memory of your work together. Over time, it becomes more like a personal assistant who understands what you’re doing, why you’re doing it, and how you like things done.
+**The longer you work together, the less you have to explain and the more your assistant can contribute.**
+
+[Get started](#get-started) · [See how it learns](#how-your-agent-learns) · [Hermes Agent setup](https://github.com/Krill113/symbiosis-brain/blob/main/docs/hermes-quickstart.md) (experimental, personal profiles)
+
+![Claude Code, Codex, OpenCode and Hermes Agent wearing matching Brain hats.](https://raw.githubusercontent.com/Krill113/symbiosis-brain/main/docs/images/brain-hats.svg)
 
 ## What changes in practice?
 
-- 🧠 **It gets to know you.** Your assistant remembers your preferences, your project goals, and the reasons behind your decisions.
-- ⏱️ **Less time explaining, more time doing.** Short hints help your agent pick up where you left off. You can spend less of your usage allowance piecing together old conversations.
-- 💡 **It remembers when it matters.** While your agent works, Brain can point it to a past mistake, a solution that worked, or the right tool for the job. You don’t have to ask it to look.
-- 🔗 **It connects the dots.** Your assistant can [apply lessons from one project to another](#cross-project-recall) when they share a memory folder.
-- 📈 **It learns from experience.** If a mistake keeps coming up, your agent can suggest a rule to prevent it. If a task becomes routine, it can offer to automate it.
-- 🔒 **Your memory stays yours.** Your notes live on your computer. You can read them, edit them, and keep using them if you change agents or AI models.
+- 🧠 **It gets to know you.** Your preferences, goals and past decisions guide its next suggestion.
+- 🔗 **It connects the dots.** When a deadline moves, your assistant can [spot which other projects depend on it](#cross-project-recall).
+- ⏱️ **Less time explaining.** Picking up where you left off can leave more of your usage allowance for new work.
+- 💡 **It remembers when it matters.** A past mistake can change what your assistant checks first, without a reminder.
+- 📈 **It learns from experience.** It can suggest a rule after a repeated mistake or offer to automate a routine.
+- 🔒 **Your memory stays yours.** Read and edit your notes locally. Keep them when you switch apps or models.
 
 *Your agent learns to work better with you. The AI model itself doesn’t need retraining.*
-
-**Works with Claude Code, OpenCode, and Codex.**
-
-[Get started](#get-started) · [See how it learns](#how-your-agent-learns)
-
-![Claude Code, Codex, and OpenCode as original cartoon characters wearing matching brain hats.](https://raw.githubusercontent.com/Krill113/symbiosis-brain/main/docs/images/brain-hats.svg)
 
 ## What that looks like
 
@@ -99,6 +97,8 @@ check that one reaches my agent
 during a normal request.
 ```
 
+**Using Hermes Agent?** Follow the [manual setup for a private, single-user profile](https://github.com/Krill113/symbiosis-brain/blob/main/docs/hermes-quickstart.md) before connecting your notes.
+
 **Prefer to set it up yourself?** Pick your app: [Claude Code](https://github.com/Krill113/symbiosis-brain/blob/main/docs/claude-code-setup.md) · [OpenCode (Windows setup)](https://github.com/Krill113/symbiosis-brain/blob/main/opencode/README.md#install) · [OpenCode (macOS manual setup)](https://github.com/Krill113/symbiosis-brain/blob/main/opencode/README.md#macos-manual-setup) · [Codex](https://github.com/Krill113/symbiosis-brain/blob/main/docs/codex-quickstart.md).
 
 <details>
@@ -169,11 +169,11 @@ These filters apply only to automatic suggestions from other projects. They do n
 
 ## Updating Brain
 
-On **0.8.0** with a managed installation, click **Update Brain** in the Windows tray when an update is available, or run `symbiosis-brain update`. Prefer chat? Ask your agent to run that command and report the result.
+On **0.8.1** with a managed installation, click **Update Brain** in the Windows tray when an update is available, or run `symbiosis-brain update`. Prefer chat? Ask your agent to run that command and report the result.
 
-On **0.7.x**, use the [intermediate release helpers](https://github.com/Krill113/symbiosis-brain/blob/v0.8.1/docs/updating-brain.md#other-installations) first.
+On **0.8.0 or earlier**, use the [intermediate release helpers](https://github.com/Krill113/symbiosis-brain/blob/v0.8.2/docs/updating-brain.md#other-installations) first. See the [0.8.2 update guide](https://github.com/Krill113/symbiosis-brain/blob/v0.8.2/docs/updating-brain.md) for manual connections.
 
-**Upgrading to 0.8.1?** Brain switches legacy BGE indexes to multilingual E5, even if an earlier setup specified BGE. Update every installation sharing the memory folder before restarting one client for the first rebuild. [Update guide and manual connections](https://github.com/Krill113/symbiosis-brain/blob/v0.8.1/docs/updating-brain.md)
+**Upgrading to 0.8.1?** Brain switches legacy BGE indexes to multilingual E5, even if an earlier setup specified BGE. Update every installation sharing the memory folder, then run [one Brain MCP server for the first rebuild](https://github.com/Krill113/symbiosis-brain/blob/main/docs/updating-brain.md#search-and-restart). One app can start several servers, even when you just edit its settings. [0.8.1 update guide and manual connections](https://github.com/Krill113/symbiosis-brain/blob/v0.8.1/docs/updating-brain.md)
 
 ## Further reading
 

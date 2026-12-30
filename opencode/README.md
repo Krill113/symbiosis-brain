@@ -72,7 +72,11 @@ Do not run two active recall implementations in the same project.
 
 ## macOS manual setup
 
-For OpenCode 2, the example includes memory tools, skills and an **optional experimental plugin** for automatic hints. The installer does not change your Mac profile, install a TUI or register commands. E5 search and migration were tested on Apple Silicon, but delivery of hints in a live Mac session has not been verified. You can use memory tools without the plugin.
+For OpenCode 2, the example includes memory tools, skills and an **optional experimental plugin** for automatic hints. The installer does not change your Mac profile, install a TUI or register commands. You can use memory tools without the plugin.
+
+In a [field check on Apple Silicon](acceptance/installed-host.md#macos-prompt-hints), OpenCode Desktop 2.6.7 included Brain hints in the first ordinary model request after restart. The check did not cover action hints or compare fresh chats with the plugin on and off.
+
+Quit OpenCode before editing the profile. A live edit can restart Brain immediately, and each open folder can start its own server. If you’re upgrading, [finish the index migration](../docs/updating-brain.md#search-and-restart) before reopening multiple folders.
 
 With `uv` available, for a **new** installation run:
 
@@ -154,7 +158,7 @@ its existing system hook because its message hook also feeds saved summaries.
 
 ## Update, repair, disable and remove
 
-For managed 0.8.0 installations use [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.8.1/docs/updating-brain.md). For a manual macOS connection use the [manual update guide](../docs/updating-brain.md#manual-opencode-on-macos). For 0.7.x, follow the [earlier version instructions](../docs/updating-brain.md#other-installations) first. The updater stops on unverified OpenCode ownership or configuration.
+For managed **0.8.1** installations use [`symbiosis-brain update`](https://github.com/Krill113/symbiosis-brain/blob/v0.8.2/docs/updating-brain.md). For a manual macOS connection use the [manual update guide](../docs/updating-brain.md#manual-opencode-on-macos). For 0.8.0 or earlier, follow the [earlier version instructions](../docs/updating-brain.md#other-installations) first. The updater stops on unverified OpenCode ownership or configuration.
 
 For a separate repair, use `symbiosis-brain setup opencode --vault <existing-vault> --repair`. Repeat explicit `--config-dir` / `--node` arguments if used at installation. Quit OpenCode before repairing and restart afterwards.
 Use `symbiosis-brain uninstall opencode` to disable/remove this adapter; unqualified `uninstall` retains the existing Claude-client behavior.

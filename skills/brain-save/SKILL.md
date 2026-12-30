@@ -21,6 +21,16 @@ Brain operation names. Use the actual exposed tool with the matching operation;
 the MCP prefix differs by client. Do not replace the retrospective, deduplication,
 save, handoff, or autolearn ritual with an MCP-only shortcut.
 
+### Hermes Agent (personal profile)
+
+Use `skill_view(name="sb:brain-autolearn")` and the same `sb:` prefix for other
+Brain skills. Read bundled supporting files through `skill_view`, for example
+`name="sb:brain-save", file_path="reminders/run.md"`. In messaging, use only
+verified Brain tools and the confirmed activity from `sb:brain-init`, never the
+gateway folder. Clarify an ambiguous destination before writing. Leave work
+requiring local files for a trusted local session. Do not duplicate the save in
+native memory or edit the packaged skills. A closed chat cannot run this ritual.
+
 ### Codex
 
 Use native skill invocation for `brain-autolearn` when available. Otherwise

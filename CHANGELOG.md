@@ -7,13 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2] — 2026-12-30
+
+See the [0.8.2 update guide](https://github.com/Krill113/symbiosis-brain/blob/v0.8.2/docs/updating-brain.md) before upgrading from 0.8.1.
+
+- [Hermes Agent](docs/hermes-quickstart.md): optional manual plugin for personal profiles. Adds read-only Brain skills and hints on eligible text turns. No automatic profile changes.
+- Optional search feedback now survives a server restart for as long as the search remains in the local journal. `brain_status` confirms whether a submitted rating was recorded.
+- `update-status` now points editable installations to the source checkout. JSON output includes `"update_path": "source-checkout"` for these installations.
+
 ## [0.8.1] — 2026-12-24
 
 See the [0.8.1 update guide](https://github.com/Krill113/symbiosis-brain/blob/v0.8.1/docs/updating-brain.md) before upgrading from 0.8.0.
 
 - Multilingual E5 replaces the legacy BGE default, including old explicit BGE settings. Brain checks embeddings before switching the index and reports the active model and pending transitions.
 - OpenCode recognizes legacy and native profile layouts, preserves external entries, and protects unrelated JSONC edits during repair and removal.
-- Manual macOS setup prints an OpenCode 2 example with an optional, experimental memory plugin. Live hint delivery on macOS is not verified.
+- Manual macOS setup prints an OpenCode 2 example with an optional, experimental memory plugin. A [post-release Mac check](opencode/acceptance/installed-host.md#macos-prompt-hints) confirmed prompt hints only.
 
 ## [0.8.0] — 2026-12-23
 

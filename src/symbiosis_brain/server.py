@@ -950,9 +950,10 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
             ))]
         return [TextContent(type="text", text="Error: server not initialized. Call _init() first.")]
 
+    feedback_recorded = None
     if name in feedback.TOOLS and 'feedback' in arguments:
         arguments = arguments.copy()
-        feedback.record(_storage.db_path, arguments.pop('feedback'))
+        feedback_recorded = feedback.record(_storage.db_path, arguments.pop('feedback'))
 
     if name == "brain_search":
         mode = arguments.get("mode", "preview")
@@ -981,8 +982,7 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
         suffix = ''
         if results:
             if event_id is not None and feedback.enabled():
-                labels = [feedback.label(_storage.db_path, event_id, i, hit['path'])
-                          for i, hit in enumerate(results)]
+                labels = feedback.labels(_storage.db_path, event_id, results)
             try:
                 from symbiosis_brain import advisory
                 from symbiosis_brain.search import _extract_fallback_gist
@@ -1532,6 +1532,8 @@ async def _call_tool(name: str, arguments: dict) -> list[TextContent]:
             text += f"Latest eligible cached release: {release.available_version}\n"
         if release.guide_url:
             text += f"Update guide: {release.guide_url}\n"
+        if feedback_recorded is not None:
+            text += "Feedback: recorded\n" if feedback_recorded else "Feedback: not recorded\n"
         if arguments.get("bootstrap") is True:
             if release.state in {"never_checked", "offline", "stale", "guide_pending"}:
                 release_status.start_refresh()

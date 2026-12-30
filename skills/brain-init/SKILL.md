@@ -15,6 +15,22 @@ Names such as `brain_status` and `brain_read` below are logical Brain operation
 names. Use the actual exposed tool with the matching operation; the MCP prefix
 differs by client. The ritual and its ordering stay unchanged.
 
+### Hermes Agent (personal profile)
+
+Use `skill_view` with `sb:` names for every Brain skill. Use the actual `sb`
+MCP tools and verify `brain_status` against the intended vault before proceeding.
+If unavailable or mismatched, stop Brain work; never guess a folder. Do not use
+Claude-specific commands. For local setup use that installation's `brain-cli`
+and confirmed absolute vault for the marker check and onboarding; run scope
+commands only for a verified local project.
+
+In messaging, use an already onboarded vault. Skip filesystem probes, scope
+commands, registration and repair. Follow Steps 1–2 and the shared-folder
+checklist in Step 3: search by goal/name without a scope to find an existing
+project, read its card and verify the source. Never use the gateway directory.
+Ask if ambiguous; with no match use only general context, not a new project.
+Use Steps 4–4.6 for a confirmed match and Step 6. Do not expose private paths.
+
 ### Codex
 
 Use native skill invocation for `brain-welcome` and `brain-project-init` when it

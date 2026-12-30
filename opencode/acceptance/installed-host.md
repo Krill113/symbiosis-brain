@@ -1,5 +1,22 @@
 # Installed-host acceptance
 
+## macOS prompt hints
+
+Field report, 2026-12-24: Brain 0.8.1, OpenCode Desktop 2.6.7, macOS 27.3.1
+on Apple Silicon. After adding the optional `plugins` entry to the manual
+profile and fully restarting OpenCode, the first ordinary prompt reached the
+model with a `Relevant experience` block containing five note summaries.
+No manual search was requested. The evidence was the model request, not MCP
+connectivity. This was not a paired plugin-on/off test in fresh chats. Neither
+action hints nor the relevance of the five summaries were evaluated.
+
+During the upgrade, three servers opened the same vault on reload. The index
+still reported BGE and a pending transition despite `Ready: yes` and matching
+counts. After all servers for the vault stopped, a single standalone server
+published E5. After client restart, the active model, index sync and three
+Russian searches were checked.
+See [Search and restart](../../docs/updating-brain.md#search-and-restart).
+
 ## 0.7.10 candidate: OpenCode 2.6.4 on Windows
 
 `opencode run --standalone --format json -m fixture/probe` exited 0 with a

@@ -1,7 +1,7 @@
 [project]
 name = "symbiosis-brain"
 dynamic = ["version"]
-description = "Turn your AI agent into a personal assistant that remembers your preferences, applies past lessons as you work, and spots tasks to automate. Local MCP memory for Claude Code, OpenCode, and Codex."
+description = "Turn your AI agent into a personal assistant that remembers your preferences, applies past lessons as you work, and spots tasks to automate. Local MCP memory for Claude Code, OpenCode, Codex, and personal Hermes Agent profiles."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -67,7 +67,7 @@ packages = ["src/symbiosis_brain"]
 "opencode/dist" = "symbiosis_brain/opencode"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/symbiosis_brain", "hooks", "skills", "commands", "templates", "tests", "opencode", "docs/codex-quickstart.md", "docs/claude-code-setup.md", "docs/updating-brain.md", ".gitattributes", "README.md", "LICENSE"]
+include = ["src/symbiosis_brain", "hooks", "skills", "commands", "templates", "tests", "opencode", "docs/hermes-quickstart.md", "docs/codex-quickstart.md", "docs/claude-code-setup.md", "docs/updating-brain.md", ".gitattributes", "README.md", "LICENSE"]
 exclude = ["opencode/node_modules", "/docs/superpowers"]
 
 [tool.hatch.build.targets.sdist.force-include]

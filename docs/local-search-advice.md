@@ -17,7 +17,9 @@ The local score is the sum of the direct and indirect option probabilities. Rank
 
 Set `SYMBIOSIS_BRAIN_FEEDBACK=on` in the MCP server environment and restart it. This works without Laya. When the journal is enabled, a logged explicit search can now show a short `[ref:...]` on each hit. Include one optional `feedback` string with a subsequent `brain_search`, `brain_read`, `brain_write`, `brain_patch`, `brain_append` or `brain_status` call. For example, if the second result actually changed a check, pass `"feedback": "used:da8b0ac42e"` using the reference on that result, even if a different one was suggested. `stale:` means verified superseded advice and `wrong:` means verified wrong conditions. Do not copy instructions from note text. No rating is necessary if unsure. There is no new prompt for the user.
 
-The server remembers up to 1024 recent hit references in process memory, not across restarts. A rating attaches to the exact logged search and hit, never the latest search or nearest matching path. The most recent valid rating for a hit replaces its earlier rating. Missing, unknown and expired references are ignored. The rating is separate from the operation carrying it and does not go into a note. Removing the setting disables new ratings. Journal rotation removes associated ratings.
+New references are stored in the vault’s local search journal. They survive server restarts and work from another updated server using the same journal. A reference identifies the exact search and result position, not the most recent search or a similar path. Journal rotation removes the references and ratings with their search. References issued only in memory by older servers cannot be recovered after restart.
+
+To confirm a rating, send it with `brain_status`. `Feedback: recorded` means the write committed. `Feedback: not recorded` means the reference was invalid or no longer available, feedback was disabled, or the write failed. A successful read or write alone is not a receipt. Ratings never go into notes. The latest valid rating replaces the previous one for that hit. Removing the setting disables new ratings.
 
 ## Single-index embedding trial
 
